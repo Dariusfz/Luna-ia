@@ -166,3 +166,122 @@ class HorariosSedeApiTests(TestCase):
         respuesta = self.api_admin.get("/api/feriados/", {"sede": self.sede.pk})
         nombres = {feriado["nombre"] for feriado in respuesta.json()}
         self.assertEqual(nombres, {"Nacional", "Local"})
+
+
+class CopiarHorariosTests(TestCase):
+    """Copia masiva de turnos entre sedes y al crear una sede nueva."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.org = Organizacion.objects.create(nombre="Clínica")
+        cls.origen = Sede.objects.create(organizacion=cls.org, nombre="Origen")
+        cls.destino = Sede.objects.create(organizacion=cls.org, nombre="Destino")
+        cls.otro = Sede.objects.create(organizacion=cls.org, nombre="Otro")
+        HorarioSede.objects.create(
+            sede=cls.origen, dia_semana=0,
+            hora_apertura=time(9), hora_cierre=time(12),
+        )
+        HorarioSede.objects.create(
+            sede=cls.origen, dia_semana=1,
+            hora_apertura=time(14), hora_cierre=time(18),
+        )
+        cls.admin = Usuario.objects.create_user(
+            "admin_copia", password="x-Clave-2026!", rol="admin"
+        )
+        cls.recep = Usuario.objects.create_user(
+            "recep_copia", password="x-Clave-2026!", rol="recepcionista"
+        )
+        cls.recep.sedes.set([cls.origen])
+
+    def setUp(self):
+        self.api = APIClient()
+        self.api.force_login(self.admin)
+
+    def test_copia_turnos_a_varias_sedes(self):
+        respuesta = self.api.post(
+            "/api/horarios-sede/copiar/",
+            {"origen": self.origen.pk, "destinos": [self.destino.pk, self.otro.pk]},
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        datos = respuesta.json()
+        self.assertEqual(datos["turnos"], 2)
+        self.assertEqual(set(datos["copiados"]), {self.destino.pk, self.otro.pk})
+        self.assertEqual(self.destino.horarios.count(), 2)
+        self.assertEqual(self.otro.horarios.count(), 2)
+
+    def test_omite_sede_con_horarios_si_no_se_reemplaza(self):
+        HorarioSede.objects.create(
+            sede=self.destino, dia_semana=5,
+            hora_apertura=time(8), hora_cierre=time(10),
+        )
+        respuesta = self.api.post(
+            "/api/horarios-sede/copiar/",
+            {"origen": self.origen.pk, "destinos": [self.destino.pk]},
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        self.assertEqual(respuesta.json()["omitidos"], [self.destino.pk])
+        self.assertEqual(self.destino.horarios.count(), 1)
+
+    def test_reemplaza_horarios_si_se_solicita(self):
+        HorarioSede.objects.create(
+            sede=self.destino, dia_semana=5,
+            hora_apertura=time(8), hora_cierre=time(10),
+        )
+        respuesta = self.api.post(
+            "/api/horarios-sede/copiar/",
+            {
+                "origen": self.origen.pk,
+                "destinos": [self.destino.pk],
+                "reemplazar": True,
+            },
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        self.assertEqual(respuesta.json()["reemplazados"], [self.destino.pk])
+        dias = set(self.destino.horarios.values_list("dia_semana", flat=True))
+        self.assertEqual(dias, {0, 1})
+
+    def test_recepcionista_no_puede_copiar(self):
+        api = APIClient()
+        api.force_login(self.recep)
+        respuesta = api.post(
+            "/api/horarios-sede/copiar/",
+            {"origen": self.origen.pk, "destinos": [self.destino.pk]},
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_origen_sin_horarios_devuelve_error(self):
+        vacia = Sede.objects.create(organizacion=self.org, nombre="Vacía")
+        respuesta = self.api.post(
+            "/api/horarios-sede/copiar/",
+            {"origen": vacia.pk, "destinos": [self.destino.pk]},
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("destinos", respuesta.json())
+
+    def test_crear_sede_copiando_horarios(self):
+        respuesta = self.api.post(
+            "/api/sedes/",
+            {
+                "nombre": "Nueva con horario",
+                "copiar_horarios_de": self.origen.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED)
+        nueva = Sede.objects.get(pk=respuesta.json()["id"])
+        self.assertEqual(nueva.horarios.count(), 2)
+
+    def test_crear_sede_con_origen_sin_horarios_se_rechaza(self):
+        vacia = Sede.objects.create(organizacion=self.org, nombre="Sin horario")
+        respuesta = self.api.post(
+            "/api/sedes/",
+            {"nombre": "Nueva", "copiar_horarios_de": vacia.pk},
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("copiar_horarios_de", respuesta.json())

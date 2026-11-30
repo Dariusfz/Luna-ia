@@ -118,3 +118,31 @@ export const actualizarAgenteActivo = (id: number, agenteActivo: boolean) =>
 
 export const obtenerResumenAgente = () =>
   api<ResumenAgente>('/agente/panel/resumen/')
+
+export type OrigenConsumoIA = 'agente' | 'asistente' | 'admin' | 'otro'
+
+export interface ConsumoOrigenIA {
+  clave: OrigenConsumoIA
+  nombre: string
+  tokens: number
+  porcentaje: number
+  costo: number
+}
+
+export interface ConsumoIA {
+  organizacion: string | null
+  periodo_inicio: string
+  actualizado: string
+  limite_tokens: number
+  tokens_usados: number
+  tokens_restantes: number
+  porcentaje_usado: number
+  estado: 'verde' | 'naranja' | 'rojo' | 'sin_limite'
+  bloqueado: boolean
+  costo_estimado: number
+  moneda: string
+  origenes: ConsumoOrigenIA[]
+}
+
+export const obtenerConsumoIA = () =>
+  api<ConsumoIA>('/agente/panel/consumo-ia/')

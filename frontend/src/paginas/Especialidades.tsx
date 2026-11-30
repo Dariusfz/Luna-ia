@@ -132,6 +132,7 @@ export default function Especialidades() {
         dataSource={data?.results}
         loading={isPending}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'Aún no hay especialidades. Crea la primera con "Nueva especialidad".' }}
       />
     </Card>

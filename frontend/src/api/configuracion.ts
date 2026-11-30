@@ -48,6 +48,26 @@ export const editarHorario = (id: number, datos: DatosHorario) =>
 export const eliminarHorario = (id: number) =>
   api<void>(`/horarios-sede/${id}/`, { method: 'DELETE' })
 
+export type DatosCopiaHorarios = {
+  origen: number
+  destinos: number[]
+  reemplazar: boolean
+}
+
+export type ResultadoCopiaHorarios = {
+  origen: number
+  turnos: number
+  copiados: number[]
+  omitidos: number[]
+  reemplazados: number[]
+}
+
+export const copiarHorarios = (datos: DatosCopiaHorarios) =>
+  api<ResultadoCopiaHorarios>('/horarios-sede/copiar/', {
+    method: 'POST',
+    json: datos,
+  })
+
 export type Feriado = {
   id: number
   sede: number | null

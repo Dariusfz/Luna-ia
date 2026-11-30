@@ -6,6 +6,7 @@ import AceptarInvitacion from './paginas/AceptarInvitacion'
 import AgenteWhatsApp from './paginas/AgenteWhatsApp'
 import Asistente from './paginas/Asistente'
 import Atenciones from './paginas/Atenciones'
+import AtencionesExternas from './paginas/AtencionesExternas'
 import Caja from './paginas/Caja'
 import Configuracion from './paginas/Configuracion'
 import ConfirmarRecuperacion from './paginas/ConfirmarRecuperacion'
@@ -18,9 +19,12 @@ import ListaEspera from './paginas/ListaEspera'
 import Login from './paginas/Login'
 import Metricas from './paginas/Metricas'
 import Pacientes from './paginas/Pacientes'
+import Pagar from './paginas/Pagar'
 import Personal from './paginas/Personal'
+import Recordatorios from './paginas/Recordatorios'
 import RecuperarContrasena from './paginas/RecuperarContrasena'
 import Sedes from './paginas/Sedes'
+import Suscripcion from './paginas/Suscripcion'
 import TiposTrabajo from './paginas/TiposTrabajo'
 
 export default function App() {
@@ -30,6 +34,7 @@ export default function App() {
       <Route path="/recuperar" element={<RecuperarContrasena />} />
       <Route path="/recuperar/confirmar" element={<ConfirmarRecuperacion />} />
       <Route path="/aceptar-invitacion" element={<AceptarInvitacion />} />
+      <Route path="/pagar" element={<Pagar />} />
       <Route element={<RequiereSesion />}>
         <Route element={<LayoutPrincipal />}>
           <Route index element={<Inicio />} />
@@ -38,15 +43,18 @@ export default function App() {
           <Route path="documentos" element={<Documentos />} />
           <Route path="historia-clinica" element={<HistoriaClinica />} />
           <Route path="atenciones" element={<Atenciones />} />
+          <Route path="atenciones-externas" element={<AtencionesExternas />} />
           <Route path="lista-espera" element={<ListaEspera />} />
           <Route path="asistente" element={<Asistente />} />
           <Route path="agente" element={<AgenteWhatsApp />} />
+          <Route path="recordatorios" element={<Recordatorios />} />
           <Route path="caja" element={<Caja />} />
           <Route path="personal" element={<Personal />} />
           <Route path="doctores" element={<Doctores />} />
           <Route path="especialidades" element={<Especialidades />} />
           <Route path="tipos-trabajo" element={<TiposTrabajo />} />
           <Route path="sedes" element={<Sedes />} />
+          <Route path="suscripcion" element={<Suscripcion />} />
           <Route path="configuracion" element={<Configuracion />} />
         </Route>
       </Route>

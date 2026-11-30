@@ -36,6 +36,17 @@ def _destinatarios() -> list[str]:
     return numeros
 
 
+def es_numero_admin(telefono: str) -> bool:
+    """True si el teléfono corresponde a un administrador configurado."""
+    digitos = "".join(c for c in (telefono or "") if c.isdigit())
+    if not digitos:
+        return False
+    return any(
+        "".join(c for c in numero if c.isdigit()) == digitos
+        for numero in _destinatarios()
+    )
+
+
 def _registrar_envio(destino: str, texto: str, wa_id: str | None) -> None:
     """Guarda el aviso enviado como SISTEMA para reconocer su eco en el webhook.
 
@@ -69,6 +80,35 @@ def _enviar(texto: str) -> None:
             logger.exception("No se pudo avisar al administrador (%s)", destino)
             continue
         _registrar_envio(destino, texto, wa_id)
+
+
+def enviar_a_administradores(texto: str) -> int:
+    """Envía un texto a todos los ADMIN_WHATSAPP. Devuelve cuántos se enviaron."""
+    if not getattr(settings, "NOTIFICACIONES_WHATSAPP", True):
+        return 0
+    enviados = 0
+    for destino in _destinatarios():
+        try:
+            wa_id = evolution.enviar_texto(destino, texto)
+        except Exception:
+            logger.exception("No se pudo enviar el resumen al administrador (%s)", destino)
+            continue
+        _registrar_envio(destino, texto, wa_id)
+        enviados += 1
+    return enviados
+
+
+def enviar_a(telefono: str, texto: str) -> bool:
+    """Envía un mensaje a un número concreto (normalmente un administrador)."""
+    if not getattr(settings, "NOTIFICACIONES_WHATSAPP", True):
+        return False
+    try:
+        wa_id = evolution.enviar_texto(telefono, texto)
+    except Exception:
+        logger.exception("No se pudo enviar el mensaje a %s", telefono)
+        return False
+    _registrar_envio(telefono, texto, wa_id)
+    return True
 
 
 def _edad(fecha_nacimiento) -> int | None:

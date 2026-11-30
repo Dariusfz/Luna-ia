@@ -174,6 +174,7 @@ export default function Pacientes() {
         columns={columnas}
         dataSource={data?.results}
         loading={isPending || isFetching}
+        scroll={{ x: 'max-content' }}
         pagination={{
           current: pagina,
           pageSize: TAMANO_PAGINA,

@@ -14,21 +14,24 @@ Las conversaciones y sus mensajes contienen datos personales, así que:
 
 from datetime import timedelta
 
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.conf import settings
+from django.db.models import Count, OuterRef, Q, Sum, Subquery
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.generics import ListAPIView, RetrieveDestroyAPIView, UpdateAPIView
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agenda.models import Atencion
+from sedes.models import Organizacion
 from users.models import Usuario
 from users.permisos import es_admin, filtrar_por_sede
 
 from .cifrado import descifrar
-from .models import ConversacionWhatsApp, MensajeWhatsApp
+from .consumo import inicio_del_mes
+from .models import ConsumoLLM, ConversacionWhatsApp, MensajeWhatsApp
 
 TEXTO_NO_DESCIFRABLE = "[No se pudo descifrar el mensaje]"
 MAX_MENSAJES_DETALLE = 300
@@ -229,6 +232,96 @@ class ConversacionPanelActualizarView(UpdateAPIView):
 
     def get_queryset(self):
         return _conversaciones_visibles(self.request.user)
+
+
+def _organizacion_de(usuario):
+    sede = usuario.sedes.select_related("organizacion").first()
+    return sede.organizacion if sede else Organizacion.objects.first()
+
+
+class ConsumoIAView(APIView):
+    """
+    Salud del consumo mensual de IA. El límite es compartido por el agente de
+    WhatsApp y el asistente interno; se devuelve el desglose por origen.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        organizacion = _organizacion_de(request.user)
+        inicio = inicio_del_mes()
+        consulta = ConsumoLLM.objects.filter(creado__gte=inicio)
+        if organizacion is not None:
+            consulta = consulta.filter(organizacion=organizacion)
+
+        origenes = [
+            ("agente", "Agente WhatsApp"),
+            ("asistente", "Asistente IA"),
+            ("admin", "Disponibilidad de admin"),
+            ("otro", "Otros"),
+        ]
+        por_origen = {
+            clave: {"tokens": 0, "costo": 0.0}
+            for clave, _ in origenes
+        }
+        for fila in consulta.values("origen").annotate(
+            tokens=Sum("tokens_total"), costo=Sum("costo_estimado")
+        ):
+            clave = fila["origen"] or ConsumoLLM.Origen.OTRO
+            destino = por_origen.setdefault(
+                clave, {"tokens": 0, "costo": 0.0}
+            )
+            destino["tokens"] = int(fila["tokens"] or 0)
+            destino["costo"] = float(fila["costo"] or 0)
+
+        tokens_usados = sum(item["tokens"] for item in por_origen.values())
+        costo_estimado = sum(item["costo"] for item in por_origen.values())
+        limite = organizacion.limite_tokens_llm_mensual if organizacion else 0
+        bloqueado = bool(organizacion and organizacion.consumo_llm_bloqueado)
+        porcentaje = round(tokens_usados * 100 / limite, 1) if limite else 0.0
+        if bloqueado or (limite and porcentaje >= 90):
+            estado = "rojo"
+        elif limite and porcentaje >= 70:
+            estado = "naranja"
+        elif limite:
+            estado = "verde"
+        else:
+            estado = "sin_limite"
+
+        return Response(
+            {
+                "organizacion": organizacion.nombre if organizacion else None,
+                "periodo_inicio": inicio.isoformat(),
+                "actualizado": timezone.now().isoformat(),
+                "limite_tokens": int(limite or 0),
+                "tokens_usados": tokens_usados,
+                "tokens_restantes": max(int(limite or 0) - tokens_usados, 0),
+                "porcentaje_usado": porcentaje,
+                "estado": estado,
+                "bloqueado": bloqueado,
+                "costo_estimado": round(costo_estimado, 6),
+                "moneda": getattr(settings, "LLM_MONEDA", "USD"),
+                "origenes": [
+                    {
+                        "clave": clave,
+                        "nombre": nombre,
+                        "tokens": por_origen.get(clave, {}).get("tokens", 0),
+                        "porcentaje": (
+                            round(
+                                por_origen.get(clave, {}).get("tokens", 0)
+                                * 100
+                                / limite,
+                                1,
+                            )
+                            if limite
+                            else 0.0
+                        ),
+                        "costo": por_origen.get(clave, {}).get("costo", 0.0),
+                    }
+                    for clave, nombre in origenes
+                ],
+            }
+        )
 
 
 class ResumenAgenteView(APIView):

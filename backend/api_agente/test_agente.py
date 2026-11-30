@@ -234,7 +234,7 @@ class ConfirmacionTests(AgenteBase):
         paciente = self.paciente_del_remitente()
         self.conversacion.paciente = paciente
         self.conversacion.save()
-        otro = Doctor.objects.create(tipo="contratado", nombres="Ana", apellidos="Ruiz")
+        otro = Doctor.objects.create(tipo="propio", nombres="Ana", apellidos="Ruiz")
         otro.sedes.set([self.sede])
         ocupante = Paciente.objects.create(
             nombres="Pedro", apellidos="Gómez", telefono="+504 8888-8888",
@@ -525,3 +525,46 @@ class MensajesYAsistenteTests(AgenteBase):
             texto("Esa fecha ya pasó."),
         ])
         self.assertIn("pasada", self.contenido_de_herramienta(chat)["error"])
+
+
+class AmbitoExternoTests(TestCase):
+    """El agente de WhatsApp solo ofrece trabajos de la clínica."""
+
+    def setUp(self):
+        org = Organizacion.objects.create(nombre="Clínica")
+        self.sede = Sede.objects.create(organizacion=org, nombre="Centro")
+        self.doctor = Doctor.objects.create(tipo="propio", nombres="Ana", apellidos="Ruiz")
+        self.doctor.sedes.set([self.sede])
+        self.paciente = Paciente.objects.create(
+            nombres="Luis", apellidos="Pérez", telefono="+504 9999-9999",
+            direccion="X", sede_origen=self.sede,
+        )
+        self.conversacion = ConversacionWhatsApp.objects.create(
+            telefono="+50499999999", paciente=self.paciente
+        )
+        self.interno = TipoTrabajo.objects.create(nombre="Limpieza interna")
+        self.externo = TipoTrabajo.objects.create(
+            nombre="Cirugía externa", ambito=TipoTrabajo.Ambito.EXTERNO
+        )
+
+    def test_consultar_tratamientos_omite_los_externos(self):
+        resultados = herramientas.Herramientas(
+            self.conversacion
+        ).consultar_tratamientos({})
+        nombres = [item["tratamiento"] for item in resultados]
+        self.assertIn("Limpieza interna", nombres)
+        self.assertNotIn("Cirugía externa", nombres)
+
+    def test_preparar_cita_rechaza_un_trabajo_externo(self):
+        MensajeWhatsApp.objects.create(
+            conversacion=self.conversacion,
+            rol=MensajeWhatsApp.Rol.PACIENTE,
+            contenido_cifrado=cifrar("quiero cirugía externa"),
+        )
+        with self.assertRaises(herramientas.ErrorHerramienta):
+            herramientas.Herramientas(self.conversacion).preparar_cita({
+                "sede_id": self.sede.pk,
+                "tipo_trabajo_id": self.externo.pk,
+                "fecha": (timezone.localdate() + timedelta(days=2)).isoformat(),
+                "hora_inicio": "10:00",
+            })

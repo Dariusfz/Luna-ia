@@ -82,23 +82,47 @@ export const actualizarDoctor = (id: number, datos: Partial<DatosDoctor>) =>
 
 // ---------- Tipos de trabajo ----------
 
+export type AmbitoTrabajo = 'interno' | 'externo' | 'ambos'
+
 export type TipoTrabajo = {
   id: number
   nombre: string
   descripcion: string
   /** Llega como texto decimal desde la API, por ejemplo "850.50". */
   precio: string
+  /** Especialidades que pueden realizarlo. Vacío = sin restricción. */
+  especialidades: number[]
+  especialidades_nombres: string[]
+  ambito: AmbitoTrabajo
   activo: boolean
 }
 
-export const listarTiposTrabajo = (activo: FiltroActivo = 'todos') =>
-  api<Paginado<TipoTrabajo>>(`/tipos-trabajo/${query({ activo })}`)
+export const listarTiposTrabajo = (
+  activo: FiltroActivo = 'todos',
+  ambito?: AmbitoTrabajo,
+) => api<Paginado<TipoTrabajo>>(`/tipos-trabajo/${query({ activo, ambito })}`)
 
 export type DatosTipoTrabajo = {
   nombre: string
   descripcion?: string
   precio?: number
+  especialidades?: number[]
+  ambito?: AmbitoTrabajo
   activo?: boolean
+}
+
+/**
+ * Doctores que pueden realizar todos los tipos elegidos.
+ * Un tipo sin especialidades no restringe; con varias basta una coincidencia.
+ */
+export function doctoresParaTipos(doctores: Doctor[], tipos: TipoTrabajo[]): Doctor[] {
+  return doctores.filter((doctor) =>
+    tipos.every(
+      (tipo) =>
+        tipo.especialidades.length === 0 ||
+        tipo.especialidades.some((id) => doctor.especialidades.includes(id)),
+    ),
+  )
 }
 
 export const crearTipoTrabajo = (datos: DatosTipoTrabajo) =>

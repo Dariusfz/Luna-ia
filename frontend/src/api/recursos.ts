@@ -96,6 +96,8 @@ export type DatosSede = {
   direccion?: string
   telefono?: string
   activa?: boolean
+  /** Al crear: copia los horarios de esta sede. */
+  copiar_horarios_de?: number | null
 }
 
 export const crearSede = (datos: DatosSede) => api<Sede>('/sedes/', { method: 'POST', json: datos })

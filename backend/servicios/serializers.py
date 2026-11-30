@@ -16,10 +16,27 @@ class EspecialidadSerializer(serializers.ModelSerializer):
 
 
 class TipoTrabajoSerializer(serializers.ModelSerializer):
+    especialidades = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Especialidad.objects.filter(activo=True), required=False
+    )
+    especialidades_nombres = serializers.SerializerMethodField()
+
     class Meta:
         model = TipoTrabajo
-        fields = ["id", "nombre", "descripcion", "precio", "activo"]
+        fields = [
+            "id",
+            "nombre",
+            "descripcion",
+            "precio",
+            "especialidades",
+            "especialidades_nombres",
+            "ambito",
+            "activo",
+        ]
         read_only_fields = ["id"]
+
+    def get_especialidades_nombres(self, obj) -> list[str]:
+        return [especialidad.nombre for especialidad in obj.especialidades.all()]
 
     def validate_nombre(self, value):
         return value.strip()

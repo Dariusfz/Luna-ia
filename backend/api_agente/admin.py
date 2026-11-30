@@ -1,6 +1,13 @@
 ﻿from django.contrib import admin
 
-from .models import ConversacionWhatsApp, MensajeWhatsApp, TokenServicio
+from .models import (
+    ConsumoLLM,
+    ConversacionWhatsApp,
+    MensajeWhatsApp,
+    RecordatorioCita,
+    SolicitudDisponibilidad,
+    TokenServicio,
+)
 
 
 @admin.register(TokenServicio)
@@ -34,3 +41,42 @@ class MensajeWhatsAppAdmin(admin.ModelAdmin):
     list_display = ["conversacion", "rol", "tipo", "creado"]
     list_filter = ["rol", "tipo"]
     exclude = ["contenido_cifrado"]
+
+
+@admin.register(SolicitudDisponibilidad)
+class SolicitudDisponibilidadAdmin(admin.ModelAdmin):
+    list_display = [
+        "id", "conversacion", "tipo_trabajo", "sede", "doctor", "estado", "creada",
+    ]
+    list_filter = ["estado", "sede", "tipo_trabajo"]
+    search_fields = ["conversacion__telefono", "paciente__nombres", "paciente__apellidos"]
+    readonly_fields = ["creada", "actualizada"]
+
+
+@admin.register(RecordatorioCita)
+class RecordatorioCitaAdmin(admin.ModelAdmin):
+    list_display = [
+        "atencion", "fecha_cita", "telefono", "estado", "enviado",
+        "respondido", "respuesta_enviada",
+    ]
+    list_filter = ["estado", "fecha_cita"]
+    search_fields = [
+        "telefono", "atencion__paciente__nombres", "atencion__paciente__apellidos",
+    ]
+    readonly_fields = ["creado", "actualizado", "enviado", "respondido"]
+    date_hierarchy = "fecha_cita"
+
+
+@admin.register(ConsumoLLM)
+class ConsumoLLMAdmin(admin.ModelAdmin):
+    list_display = [
+        "creado", "organizacion", "origen", "modelo",
+        "tokens_entrada", "tokens_salida", "tokens_total", "costo_estimado",
+    ]
+    list_filter = ["origen", "organizacion", "modelo"]
+    search_fields = ["referencia", "modelo"]
+    date_hierarchy = "creado"
+    readonly_fields = [
+        "organizacion", "origen", "modelo", "tokens_entrada", "tokens_salida",
+        "tokens_total", "costo_estimado", "referencia", "creado",
+    ]

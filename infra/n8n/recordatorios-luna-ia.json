@@ -1,0 +1,132 @@
+{
+  "name": "LUNA-IA · Recordatorios de citas",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## LUNA-IA · Recordatorios\n\n1. Crea un token con:\n`python manage.py crear_token_agente n8n`\n\n2. En n8n crea una credencial **Header Auth**:\n- Name: `Authorization`\n- Value: `Bearer <token>`\n\n3. Asígnala a los dos nodos HTTP.\n\n4. Cambia la hora del Schedule Trigger (por defecto 16:00 de Honduras).\n\nDjango arma el mensaje, envía por Evolution, evita duplicados e interpreta la respuesta del paciente. n8n solo programa la ejecución.\n\nEn desarrollo cambia `http://backend:8000` por `http://host.docker.internal:8000`.",
+        "height": 420,
+        "width": 460,
+        "color": 5
+      },
+      "id": "nota-recordatorios",
+      "name": "Instrucciones",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 16 * * *"
+            }
+          ]
+        }
+      },
+      "id": "disparador-recordatorios",
+      "name": "Todos los días 16:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://backend:8000/api/agente/recordatorios/enviar/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "enviar-recordatorios",
+      "name": "Enviar recordatorios (mañana)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "luna-ia-agente",
+          "name": "LUNA-IA · Token de servicio"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 60000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://backend:8000/api/agente/recordatorios/resumen-admin/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "resumen-admin",
+      "name": "Resumen para el administrador",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "luna-ia-agente",
+          "name": "LUNA-IA · Token de servicio"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 60000
+    }
+  ],
+  "connections": {
+    "Enviar recordatorios (mañana)": {
+      "main": [
+        [
+          {
+            "node": "Resumen para el administrador",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Todos los días 16:00": {
+      "main": [
+        [
+          {
+            "node": "Enviar recordatorios (mañana)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

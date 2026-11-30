@@ -1,4 +1,5 @@
 import hmac
+import json
 import logging
 
 from django.conf import settings
@@ -8,22 +9,59 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import disponibilidad_sesion, recordatorios, vigencia
 from .cifrado import cifrar
 from .models import ConversacionWhatsApp, MensajeWhatsApp
-from .tasks import procesar_audio, procesar_texto
-from . import vigencia
+from .tasks import procesar_admin, procesar_audio, procesar_recordatorio, procesar_texto
 
 logger = logging.getLogger(__name__)
 
 EVENTOS_MENSAJE = {"messages.upsert", "messages_upsert"}
-TIPOS_TEXTO = {"conversation", "extendedTextMessage"}
+TIPOS_TEXTO = {
+    "conversation",
+    "extendedTextMessage",
+    # Respuestas a botones/listas del recordatorio de citas.
+    "buttonsResponseMessage",
+    "listResponseMessage",
+    "templateButtonReplyMessage",
+    "interactiveResponseMessage",
+}
 TIPO_AUDIO = "audioMessage"
 
 
 def _texto_del_mensaje(mensaje: dict) -> str:
     if "conversation" in mensaje:
         return mensaje["conversation"]
-    return mensaje.get("extendedTextMessage", {}).get("text", "")
+    if "extendedTextMessage" in mensaje:
+        return mensaje["extendedTextMessage"].get("text", "")
+
+    # Botón pulsado: se usa el id porque es el que entiende recordatorios.py
+    # ("confirmar:12" / "no_asistira:12" / "reprogramar:12").
+    boton = mensaje.get("buttonsResponseMessage") or {}
+    if boton:
+        return boton.get("selectedButtonId") or boton.get("selectedDisplayText", "")
+
+    lista = mensaje.get("listResponseMessage") or {}
+    if lista:
+        return (lista.get("singleSelectReply") or {}).get(
+            "selectedRowId"
+        ) or lista.get("title", "")
+
+    plantilla = mensaje.get("templateButtonReplyMessage") or {}
+    if plantilla:
+        return plantilla.get("selectedId") or plantilla.get("selectedDisplayText", "")
+
+    interactivo = mensaje.get("interactiveResponseMessage") or {}
+    if interactivo:
+        flujo = interactivo.get("nativeFlowResponseMessage") or {}
+        parametros = flujo.get("paramsJson") or ""
+        if isinstance(parametros, str):
+            try:
+                parametros = json.loads(parametros)
+            except ValueError:
+                return parametros
+        return (parametros or {}).get("id", "")
+    return ""
 
 
 def _telefono_desde_jid(jid: str) -> str:
@@ -120,38 +158,58 @@ class WebhookEvolutionView(APIView):
             return Response(status=status.HTTP_200_OK)
 
         telefono = _telefono_desde_jid(jid)
+        es_admin = _es_numero_admin(telefono)
+        admin_gestionando = es_admin and disponibilidad_sesion.hay_solicitud_activa(telefono)
+        # Responder a un recordatorio es una acción determinista: se atiende
+        # aunque el hilo esté pausado y nunca pasa por el LLM.
+        atender_recordatorio = bool(
+            not es_admin
+            and tipo == MensajeWhatsApp.Tipo.TEXTO
+            and recordatorios.detectar_respuesta(texto)
+            and recordatorios.hay_recordatorio_activo(telefono)
+        )
         try:
             with transaction.atomic():
                 conversacion = ConversacionWhatsApp.objects.filter(telefono=telefono).first()
-
-                # Hilo con el agente desactivado: no se guarda nada hasta reactivarlo.
-                if conversacion is not None and not conversacion.agente_activo:
-                    return Response(status=status.HTTP_200_OK)
 
                 if from_me:
                     if MensajeWhatsApp.objects.filter(wa_message_id=wa_id).exists():
                         # Eco de una respuesta del propio agente: no es una intervención humana.
                         return Response(status=status.HTTP_200_OK)
-                    # Escribió una persona desde el WhatsApp de la clínica: el agente se calla
-                    # en este hilo y tampoco se registra el mensaje.
-                    if conversacion is not None:
+                    # En el hilo del admin los mensajes salientes no pausan el agente:
+                    # solo una desactivación manual debe detenerlo. El eco del
+                    # recordatorio tampoco debe pausar el hilo.
+                    if (
+                        conversacion is not None
+                        and not es_admin
+                        and not recordatorios.parece_recordatorio(texto)
+                    ):
                         conversacion.agente_activo = False
                         conversacion.save(update_fields=["agente_activo", "ultima_actividad"])
                     return Response(status=status.HTTP_200_OK)
 
-                if _es_numero_admin(telefono):
-                    # El administrador escribió: el hilo pasa a atención humana y no se guarda.
-                    # Solo se reactiva manualmente desde el panel.
-                    if conversacion is not None:
-                        conversacion.agente_activo = False
-                        conversacion.save(update_fields=["agente_activo", "ultima_actividad"])
+                # El admin no pausa el hilo al escribir: usa el agente para
+                # gestionar atenciones externas. Solo una pausa manual lo detiene.
+                if (
+                    conversacion is not None
+                    and not conversacion.agente_activo
+                    and not atender_recordatorio
+                ):
                     return Response(status=status.HTTP_200_OK)
 
                 if conversacion is None:
-                    conversacion = ConversacionWhatsApp.objects.create(telefono=telefono)
+                    conversacion = ConversacionWhatsApp.objects.create(
+                        telefono=telefono,
+                        agente_activo=True,
+                    )
+
                 registro = MensajeWhatsApp.objects.create(
                     conversacion=conversacion,
-                    rol=MensajeWhatsApp.Rol.PACIENTE,
+                    rol=(
+                        MensajeWhatsApp.Rol.HUMANO
+                        if es_admin
+                        else MensajeWhatsApp.Rol.PACIENTE
+                    ),
                     tipo=tipo,
                     wa_message_id=wa_id,
                     contenido_cifrado=cifrar(texto or "[audio]"),
@@ -161,7 +219,12 @@ class WebhookEvolutionView(APIView):
             logger.info("Mensaje WhatsApp duplicado ignorado: %s", wa_id)
             return Response(status=status.HTTP_200_OK)
 
-        tarea = procesar_audio if tipo == MensajeWhatsApp.Tipo.AUDIO else procesar_texto
+        if atender_recordatorio:
+            tarea = procesar_recordatorio
+        elif admin_gestionando:
+            tarea = procesar_admin
+        else:
+            tarea = procesar_audio if tipo == MensajeWhatsApp.Tipo.AUDIO else procesar_texto
         # Encolar solo cuando la transacción esté confirmada, para que el worker vea el registro.
         transaction.on_commit(lambda: tarea.delay(registro.pk))
         return Response(status=status.HTTP_200_OK)

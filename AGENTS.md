@@ -53,9 +53,13 @@ ProyectoFinal/
 # Levantar entorno de desarrollo
 docker compose -f infra/docker-compose.dev.yml up -d
 
-# Backend: migraciones y servidor
-docker compose -f infra/docker-compose.dev.yml exec backend python manage.py migrate
-docker compose -f infra/docker-compose.dev.yml exec backend python manage.py runserver
+# Backend: migraciones y servidor (el compose de desarrollo NO tiene servicio
+# backend; se ejecuta en el host, con su venv)
+cd backend && python manage.py migrate
+cd backend && python manage.py runserver
+
+# Si se usa el stack de producción en Docker (servicio backend incluido):
+docker compose -f infra/docker-compose.prod.yml exec backend python manage.py migrate
 
 # Frontend
 cd frontend && npm install && npm run dev

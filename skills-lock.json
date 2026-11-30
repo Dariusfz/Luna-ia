@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "skills": {
+    "paddle-billing-history": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "544ac7e306ebd5d8e903f7074cc3b944c4cc0b71fea93bdd0b7d1789bc9e776d"
+    },
+    "paddle-catalog-setup": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "4af0e73f381ad3b0cb1b133c4ea1305d000eadabfbb8653eda27f85f1f5c496d"
+    },
+    "paddle-checkout-web": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "e31be311e1c189a83eed9a14f3d2bd341f5dd9eb0e996c04403badd0af025e15"
+    },
+    "paddle-customer-portal": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "be5d1ffc55522f2407dc008219734755e29980a0818ba2a59fd60f989e41d189"
+    },
+    "paddle-migrate-lemon-squeezy": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "d5f9d5b9662e9951e2f035d0c16b5aa8fe33fa22a65ed7b70d02e0bb45427cc6"
+    },
+    "paddle-onboarding": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "4d865ea2db8331a782b00e11f4ac1763a7a9aa86e197165d194d8f7c368309c5"
+    },
+    "paddle-pricing-pages": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "3e406afede6261b3a15dcc31ba977e236f560b5aa5500341cc51a574d9f157f4"
+    },
+    "paddle-sandbox-testing": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "9c5926b85e83431aae8f0e5df0cc8b6351d7f42402b76c290627ac53a891a509"
+    },
+    "paddle-subscription-cancel": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "78a505acb9948e780a6abf9f59a91d2134c50c1958f510e15d4b862e754a320f"
+    },
+    "paddle-subscription-sync": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "b02afd4fc8100793b021c242540fdf4d44f91cbd9ee31d8115dc6bf0bb0eeea6"
+    },
+    "paddle-subscription-update": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "1c2d236213467ee0a40317d2503c7449382a1ec4cabb632e385cee0e3d0cf648"
+    },
+    "paddle-usage-based-billing": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "d896fb85b87d2a1d2d0c8b6bf6dafb252fe601532cd37b8ad5372b1d8292a2d2"
+    },
+    "paddle-webhooks": {
+      "source": "developer.paddle.com",
+      "sourceType": "well-known",
+      "computedHash": "bdbd63f18f05cea5b79660c0e7a96926f1254f1aac5756bbe380cc8b9f81ed4b"
+    }
+  }
+}

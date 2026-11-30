@@ -63,6 +63,8 @@ class ConversacionWhatsApp(models.Model):
         ESPERANDO_SEDE = "esperando_sede", "Esperando sede"
         ESPERANDO_DATOS = "esperando_datos", "Esperando datos del paciente"
         ESPERANDO_CONFIRMACION = "esperando_confirmacion", "Esperando confirmación"
+        ESPERANDO_DISPONIBILIDAD = "esperando_disponibilidad", "Esperando disponibilidad de la clínica"
+        ESPERANDO_HORARIO = "esperando_horario", "Esperando elegir horario"
         CERRADA = "cerrada", "Cerrada"
 
     telefono = models.CharField(max_length=20, unique=True, help_text="E.164, ej. +50499999999")
@@ -96,6 +98,193 @@ class ConversacionWhatsApp(models.Model):
 
     def __str__(self):
         return self.telefono
+
+
+class SolicitudDisponibilidad(models.Model):
+    """
+    Petición de horarios a la clínica cuando el tratamiento solo lo realiza un
+    doctor por sesión. El administrador responde por WhatsApp (texto o audio) y
+    el agente confirma los horarios antes de ofrecérselos al paciente.
+    """
+
+    class Estado(models.TextChoices):
+        PENDIENTE = "pendiente", "Esperando respuesta del administrador"
+        CONFIRMANDO = "confirmando", "Horarios interpretados, esperando confirmación"
+        OFRECIDA = "ofrecida", "Horarios enviados al paciente"
+        ACEPTADA = "aceptada", "Aceptada por el paciente"
+        RECHAZADA = "rechazada", "Rechazada o sin horarios"
+        CANCELADA = "cancelada", "Cancelada"
+
+    conversacion = models.ForeignKey(
+        ConversacionWhatsApp,
+        on_delete=models.CASCADE,
+        related_name="solicitudes_disponibilidad",
+    )
+    paciente = models.ForeignKey(
+        "pacientes.Paciente",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="solicitudes_disponibilidad",
+    )
+    sede = models.ForeignKey(
+        "sedes.Sede",
+        on_delete=models.PROTECT,
+        related_name="solicitudes_disponibilidad",
+    )
+    tipo_trabajo = models.ForeignKey(
+        "servicios.TipoTrabajo",
+        on_delete=models.PROTECT,
+        related_name="solicitudes_disponibilidad",
+    )
+    doctor = models.ForeignKey(
+        "users.Doctor",
+        on_delete=models.PROTECT,
+        related_name="solicitudes_disponibilidad",
+    )
+    fecha_deseada = models.DateField(null=True, blank=True)
+    hora_deseada = models.TimeField(null=True, blank=True)
+    estado = models.CharField(
+        max_length=20, choices=Estado.choices, default=Estado.PENDIENTE
+    )
+    # [{"doctor_id": 1, "fecha": "2026-12-02", "hora_inicio": "10:00", "hora_fin": "10:20"}]
+    opciones = models.JSONField(default=list, blank=True)
+    # Último texto del administrador (transcripción incluida) para auditoría y confirmación.
+    texto_admin = models.TextField(blank=True)
+    admin_telefono = models.CharField(max_length=20, blank=True)
+    atencion = models.ForeignKey(
+        "agenda.Atencion",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="solicitudes_disponibilidad",
+    )
+    creada = models.DateTimeField(auto_now_add=True)
+    actualizada = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-creada"]
+        verbose_name = "solicitud de disponibilidad"
+        verbose_name_plural = "solicitudes de disponibilidad"
+
+    def __str__(self):
+        return f"Solicitud #{self.pk} ({self.tipo_trabajo}) - {self.get_estado_display()}"
+
+
+class RecordatorioCita(models.Model):
+    """
+    Recordatorio de una cita enviado por WhatsApp (ver recordatorios.py).
+
+    n8n solo dispara el envío a la hora programada; el texto, el envío por
+    Evolution, el control de duplicados y la interpretación de la respuesta
+    viven en Django. La cita puede reprogramarse: el recordatorio guarda la
+    fecha para la que se envió y no se reutiliza para otra fecha.
+    """
+
+    class Estado(models.TextChoices):
+        PENDIENTE = "pendiente", "Pendiente de enviar"
+        ENVIANDO = "enviando", "Enviando"
+        ENVIADO = "enviado", "Enviado"
+        CONFIRMADO = "confirmado", "Paciente confirmó"
+        NO_ASISTIRA = "no_asistira", "Paciente no asistirá"
+        REPROGRAMAR = "reprogramar", "Paciente quiere reprogramar"
+        ERROR = "error", "Error de envío"
+
+    # Estados en los que ya no se vuelve a enviar el recordatorio.
+    ESTADOS_FINALES = {
+        Estado.ENVIADO,
+        Estado.CONFIRMADO,
+        Estado.NO_ASISTIRA,
+        Estado.REPROGRAMAR,
+    }
+
+    atencion = models.ForeignKey(
+        "agenda.Atencion",
+        on_delete=models.CASCADE,
+        related_name="recordatorios",
+    )
+    fecha_cita = models.DateField(help_text="Fecha de la cita para la que se envió.")
+    telefono = models.CharField(max_length=20, blank=True, help_text="E.164 del paciente.")
+    mensaje = models.TextField(blank=True, help_text="Texto exacto enviado por WhatsApp.")
+    estado = models.CharField(
+        max_length=20, choices=Estado.choices, default=Estado.PENDIENTE
+    )
+    wa_message_id = models.CharField(max_length=255, blank=True)
+    enviado = models.DateTimeField(null=True, blank=True)
+    respuesta = models.TextField(blank=True, help_text="Lo que respondió el paciente.")
+    respondido = models.DateTimeField(null=True, blank=True)
+    respuesta_enviada = models.BooleanField(
+        default=False,
+        help_text="La confirmación ya se le envió al paciente (evita duplicarla al reintentar).",
+    )
+    intentos = models.PositiveSmallIntegerField(default=0)
+    ultimo_error = models.CharField(max_length=255, blank=True)
+    creado = models.DateTimeField(auto_now_add=True)
+    actualizado = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-fecha_cita", "atencion__hora_inicio"]
+        verbose_name = "recordatorio de cita"
+        verbose_name_plural = "recordatorios de cita"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["atencion", "fecha_cita"],
+                name="recordatorio_cita_unico_por_dia",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["telefono", "estado"]),
+            models.Index(fields=["fecha_cita", "estado"]),
+        ]
+
+    def __str__(self):
+        return f"{self.atencion} - {self.get_estado_display()}"
+
+
+class ConsumoLLM(models.Model):
+    """Uso de tokens del LLM por organización, canal y mes."""
+
+    class Origen(models.TextChoices):
+        AGENTE = "agente", "Agente WhatsApp"
+        ASISTENTE = "asistente", "Asistente interno"
+        ADMIN = "admin", "Disponibilidad de admin"
+        OTRO = "otro", "Otro"
+
+    organizacion = models.ForeignKey(
+        "sedes.Organizacion",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="consumos_llm",
+    )
+    origen = models.CharField(
+        max_length=20, choices=Origen.choices, default=Origen.OTRO, db_index=True
+    )
+    modelo = models.CharField(max_length=100, blank=True)
+    tokens_entrada = models.PositiveBigIntegerField(default=0)
+    tokens_salida = models.PositiveBigIntegerField(default=0)
+    tokens_total = models.PositiveBigIntegerField(default=0)
+    costo_estimado = models.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        default=0,
+        help_text="Costo estimado en la moneda configurada (por defecto USD).",
+    )
+    referencia = models.CharField(max_length=120, blank=True)
+    creado = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-creado"]
+        indexes = [
+            models.Index(
+                fields=["organizacion", "creado"], name="consumo_org_fecha_idx"
+            )
+        ]
+        verbose_name = "consumo de LLM"
+        verbose_name_plural = "consumos de LLM"
+
+    def __str__(self):
+        return f"{self.organizacion or 'sin organización'} - {self.tokens_total} tokens"
 
 
 class MensajeWhatsApp(models.Model):

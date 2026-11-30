@@ -3,10 +3,13 @@ Cliente LLM compatible-OpenAI (plan §5.1). Solo configuración por entorno:
 LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_TIMEOUT_SEGUNDOS, LLM_REINTENTOS_429, LLM_USER_AGENT.
 """
 
+import logging
 import time
 
 import httpx
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 
 class LLMError(Exception):
@@ -45,8 +48,25 @@ def _segundos_de_espera(respuesta: httpx.Response, intento: int) -> float:
     return float(min(30.0, 2 ** intento))
 
 
-def chat(mensajes: list, herramientas: list, session_id: str | None = None) -> dict:
+def chat(
+    mensajes: list,
+    herramientas: list,
+    session_id: str | None = None,
+    *,
+    organizacion=None,
+    origen: str = "otro",
+    referencia: str = "",
+) -> dict:
     """Llama a /chat/completions y devuelve el mensaje del modelo (puede traer tool_calls)."""
+    # Se comprueba antes de gastar tokens. La propia función captura errores de
+    # medición para no tumbar el flujo si la tabla de consumo no está disponible.
+    from . import consumo
+
+    try:
+        consumo.verificar_limite(organizacion)
+    except consumo.LimiteConsumoLLM as error:
+        raise LLMError(str(error)) from error
+
     url = settings.LLM_BASE_URL.rstrip("/") + "/chat/completions"
     cabeceras = {"User-Agent": settings.LLM_USER_AGENT}
     if settings.LLM_API_KEY:
@@ -87,6 +107,20 @@ def chat(mensajes: list, herramientas: list, session_id: str | None = None) -> d
             f"El LLM devolvió {respuesta.status_code}" + (f": {detalle[:300]}" if detalle else "")
         )
     try:
-        return respuesta.json()["choices"][0]["message"]
+        datos = respuesta.json()
+        mensaje = datos["choices"][0]["message"]
     except (KeyError, IndexError, ValueError) as error:
         raise LLMError("Respuesta del LLM con formato inesperado") from error
+
+    from . import consumo
+
+    consumo.registrar_uso(
+        datos.get("usage"),
+        mensajes,
+        mensaje,
+        modelo=settings.LLM_MODEL,
+        origen=origen,
+        organizacion=organizacion,
+        referencia=referencia,
+    )
+    return mensaje

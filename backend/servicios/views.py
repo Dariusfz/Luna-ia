@@ -17,7 +17,7 @@ class TipoTrabajoViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
 
     def get_queryset(self):
-        qs = TipoTrabajo.objects.all()
+        qs = TipoTrabajo.objects.prefetch_related("especialidades")
         if not es_admin(self.request.user):
             return qs.filter(activo=True)
         # El admin puede filtrar por estado: true | false | todos (por defecto, todos).
@@ -27,6 +27,9 @@ class TipoTrabajoViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(activo=True)
             elif activo == "false":
                 qs = qs.filter(activo=False)
+            ambito = self.request.query_params.get("ambito", "")
+            if ambito in TipoTrabajo.Ambito.values:
+                qs = qs.filter(ambito=ambito)
         return qs
 
 

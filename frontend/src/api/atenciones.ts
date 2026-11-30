@@ -114,6 +114,10 @@ export type FeriadoDia = {
 export type DisponibilidadDoctor = {
   doctor: number
   doctor_nombre: string
+  doctor_tipo: 'propio' | 'contratado'
+  /** Los doctores por sesión requieren confirmar su disponibilidad. */
+  requiere_confirmacion: boolean
+  especialidades: string[]
   ocupados: IntervaloOcupado[]
   /** Horas de inicio libres según la duración consultada. */
   huecos?: string[]
@@ -139,6 +143,8 @@ export type FiltrosDisponibilidad = {
   sede: number
   fecha: string
   doctor?: number | null
+  tipos_trabajo?: number[]
+  incluir_contratados?: boolean
   hora_inicio?: string
   hora_fin?: string
   duracion?: number
@@ -147,6 +153,8 @@ export type FiltrosDisponibilidad = {
 export const consultarDisponibilidad = (f: FiltrosDisponibilidad) => {
   const params = new URLSearchParams({ sede: String(f.sede), fecha: f.fecha })
   if (f.doctor) params.set('doctor', String(f.doctor))
+  if (f.tipos_trabajo?.length) params.set('tipos_trabajo', f.tipos_trabajo.join(','))
+  if (f.incluir_contratados) params.set('incluir_contratados', '1')
   if (f.hora_inicio) params.set('hora_inicio', f.hora_inicio)
   if (f.hora_fin) params.set('hora_fin', f.hora_fin)
   if (f.duracion) params.set('duracion', String(f.duracion))

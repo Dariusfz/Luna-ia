@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Form, Input, InputNumber, Modal, Select, message } from 'antd'
+import { Alert, Checkbox, Form, Input, InputNumber, Modal, Select, message } from 'antd'
 import { useEffect, useState } from 'react'
 
 import {
@@ -10,9 +10,8 @@ import {
   type DatosAtencion,
 } from '../api/atenciones'
 import { ApiError } from '../api/cliente'
-import { listarDoctores } from '../api/catalogos'
+import { doctoresParaTipos, listarDoctores, listarTiposTrabajo } from '../api/catalogos'
 import { listarPacientes, listarSedes } from '../api/recursos'
-import { listarTiposTrabajo } from '../api/catalogos'
 import { ETIQUETA_ESTADO, ESTADOS_ATENCION } from '../constantes/atenciones'
 import {
   MONTO_MAXIMO,
@@ -58,11 +57,17 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
   const rangoValido = !!horaInicio && !!horaFin && horaFin > horaInicio
   const [busqueda, setBusqueda] = useState('')
   const [nombres, setNombres] = useState<Record<number, string>>({})
+  const [incluirContratados, setIncluirContratados] = useState(false)
 
   const { data: sedes } = useQuery({ queryKey: ['sedes', 'true'], queryFn: () => listarSedes('true') })
   const { data: doctores } = useQuery({
-    queryKey: ['doctores-sede', sedeElegida],
-    queryFn: () => listarDoctores(1, { sede: sedeElegida, activo: 'true' }),
+    queryKey: ['doctores-sede', sedeElegida, incluirContratados],
+    queryFn: () =>
+      listarDoctores(1, {
+        sede: sedeElegida,
+        activo: 'true',
+        tipo: incluirContratados ? null : 'propio',
+      }),
     enabled: !!sedeElegida,
   })
   const { data: pacientes } = useQuery({
@@ -71,6 +76,17 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
     enabled: abierto,
   })
   const { data: tipos } = useQuery({ queryKey: ['tipos-trabajo', 'true'], queryFn: () => listarTiposTrabajo('true') })
+
+  const sinTipoTrabajo = tiposElegidos.length === 0
+  const tiposSeleccionados = (tipos?.results ?? []).filter((tipo) =>
+    tiposElegidos.includes(tipo.id),
+  )
+  const doctoresCompatibles = doctoresParaTipos(
+    doctores?.results ?? [],
+    tiposSeleccionados,
+  )
+  const claveCompatibles = doctoresCompatibles.map((doctor) => doctor.id).join(',')
+
   const { data: disponibilidad } = useQuery({
     queryKey: [
       'disponibilidad',
@@ -79,12 +95,16 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
       fechaElegida,
       horaInicio,
       horaFin,
+      tiposElegidos.join(','),
+      incluirContratados,
     ],
     queryFn: () =>
       consultarDisponibilidad({
         sede: sedeElegida!,
         doctor: doctorElegido!,
         fecha: fechaElegida!,
+        tipos_trabajo: tiposElegidos,
+        incluir_contratados: incluirContratados,
         ...(rangoValido
           ? { hora_inicio: horaInicio!, hora_fin: horaFin! }
           : {}),
@@ -127,6 +147,12 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
         : sinHorario
           ? 'La sede no tiene horario configurado'
           : 'Disponibilidad del doctor'
+  const requiereConfirmacion = disponibilidad?.doctores[0]?.requiere_confirmacion ?? false
+  const sinDoctoresCompatibles =
+    tiposElegidos.length > 0 &&
+    tiposSeleccionados.length === tiposElegidos.length &&
+    !!doctores &&
+    doctoresCompatibles.length === 0
   const franjas = (disponibilidad?.abiertos ?? [])
     .map((intervalo) => `${intervalo.hora_inicio}–${intervalo.hora_fin}`)
     .join(' · ')
@@ -158,6 +184,7 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
     setBusqueda('')
     if (atencion) {
       setNombres({ [atencion.paciente]: atencion.paciente_nombre })
+      setIncluirContratados(atencion.doctor_tipo === 'contratado')
       form.setFieldsValue({
         sede: atencion.sede,
         doctor: atencion.doctor,
@@ -175,6 +202,7 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
       })
     } else {
       setNombres({})
+      setIncluirContratados(false)
       form.resetFields()
       form.setFieldsValue({ estado: 'pendiente' })
     }
@@ -184,6 +212,15 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
   useEffect(() => {
     if (!editando || sedeElegida !== atencion?.sede) form.setFieldValue('doctor', undefined)
   }, [sedeElegida]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Si el doctor elegido no cubre los tipos de trabajo, se limpia para
+  // obligar a elegir uno con la especialidad adecuada.
+  useEffect(() => {
+    if (!doctorElegido || !doctores) return
+    if (!doctoresCompatibles.some((doctor) => doctor.id === doctorElegido)) {
+      form.setFieldValue('doctor', undefined)
+    }
+  }, [claveCompatibles, doctorElegido, doctores, doctoresCompatibles, form])
 
   // Guarda el nombre de cada paciente visto, para mostrarlo aunque deje de salir en la búsqueda.
   useEffect(() => {
@@ -250,22 +287,6 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
               options={sedes?.results.map((s) => ({ value: s.id, label: s.nombre }))}
             />
           </Form.Item>
-          <Form.Item name="doctor" label="Doctor" rules={[{ required: true, message: 'Elige el doctor' }]}>
-            <Select
-              placeholder={sedeElegida ? 'Elige un doctor de esta sede' : 'Primero elige la sede'}
-              disabled={!sedeElegida}
-              options={doctores?.results.map((d) => ({ value: d.id, label: `${d.nombres} ${d.apellidos}` }))}
-            />
-          </Form.Item>
-          <Form.Item name="paciente" label="Paciente" rules={[{ required: true, message: 'Elige el paciente' }]}>
-            <Select
-              showSearch
-              filterOption={false}
-              onSearch={setBusqueda}
-              placeholder="Escribe nombre, identidad o teléfono"
-              options={Object.entries(nombres).map(([id, nombre]) => ({ value: Number(id), label: nombre }))}
-            />
-          </Form.Item>
           <Form.Item
             name="tipos_trabajo"
             label="Tipos de trabajo"
@@ -275,6 +296,44 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
               mode="multiple"
               placeholder="Elige uno o varios tipos de trabajo"
               options={tipos?.results.map((t) => ({ value: t.id, label: t.nombre }))}
+            />
+          </Form.Item>
+          <Form.Item
+            name="doctor"
+            label="Doctor"
+            rules={[{ required: true, message: 'Elige el doctor' }]}
+            extra={
+              <Checkbox
+                checked={incluirContratados}
+                onChange={(e) => setIncluirContratados(e.target.checked)}
+                disabled={!sedeElegida || sinTipoTrabajo}
+              >
+                Mostrar doctores por sesión
+              </Checkbox>
+            }
+          >
+            <Select
+              placeholder={
+                !sedeElegida
+                  ? 'Primero elige la sede'
+                  : sinTipoTrabajo
+                    ? 'Primero elige el tipo de trabajo'
+                    : 'Elige un doctor con la especialidad requerida'
+              }
+              disabled={!sedeElegida || sinTipoTrabajo}
+              options={doctoresCompatibles.map((d) => ({
+                value: d.id,
+                label: `${d.nombres} ${d.apellidos}${d.tipo === 'contratado' ? ' (por sesión)' : ''}`,
+              }))}
+            />
+          </Form.Item>
+          <Form.Item name="paciente" label="Paciente" rules={[{ required: true, message: 'Elige el paciente' }]}>
+            <Select
+              showSearch
+              filterOption={false}
+              onSearch={setBusqueda}
+              placeholder="Escribe nombre, identidad o teléfono"
+              options={Object.entries(nombres).map(([id, nombre]) => ({ value: Number(id), label: nombre }))}
             />
           </Form.Item>
           {editando ? (
@@ -301,6 +360,24 @@ export default function FormAtencion({ abierto, atencion, onCerrar }: Props) {
               <Input type="time" />
             </Form.Item>
           </div>
+          {sinDoctoresCompatibles && (
+            <Alert
+              style={{ gridColumn: '1 / -1' }}
+              type="warning"
+              showIcon
+              message="No hay doctores internos con la especialidad requerida"
+              description="Asigna las especialidades al tipo de trabajo o habilita un doctor por sesión y confirma su disponibilidad."
+            />
+          )}
+          {requiereConfirmacion && (
+            <Alert
+              style={{ gridColumn: '1 / -1' }}
+              type="warning"
+              showIcon
+              message="Doctor por sesión"
+              description="Este doctor no tiene disponibilidad fija en el sistema. Confirma con él antes de agendar la cita."
+            />
+          )}
           {disponibilidad && (
             <Alert
               style={{ gridColumn: '1 / -1' }}

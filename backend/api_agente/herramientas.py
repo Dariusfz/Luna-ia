@@ -14,6 +14,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 from django.db import transaction
@@ -21,15 +22,19 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime, parse_time
 
 from agenda.horarios import generar_huecos, intervalos_abiertos, motivo_cierre
-from agenda.models import Atencion
-from agenda.serializers import ESTADOS_QUE_OCUPAN, AtencionSerializer
+from agenda.models import Atencion, JornadaExterna
+from agenda.serializers import (
+    ESTADOS_QUE_OCUPAN,
+    AtencionSerializer,
+    JornadaExternaSerializer,
+)
 from pacientes.models import Paciente
 from pacientes.serializers import PacienteSerializer
-from sedes.models import Sede
+from sedes.models import LugarExterno, Sede
 from servicios.models import TipoTrabajo
 from users.models import Doctor
 
-from . import notificaciones
+from . import disponibilidad_sesion, notificaciones
 from .cifrado import descifrar
 from .models import ConversacionWhatsApp, MensajeWhatsApp, TokenServicio
 from .seguridad import es_afirmativo
@@ -37,6 +42,8 @@ from .seguridad import es_afirmativo
 logger = logging.getLogger(__name__)
 
 DURACION_CITA_MINUTOS = 20
+# El agente de WhatsApp solo puede ofrecer trabajos de la clínica.
+AMBITOS_INTERNOS = (TipoTrabajo.Ambito.INTERNO, TipoTrabajo.Ambito.AMBOS)
 # Cuántos mensajes del paciente se miran para decidir el tratamiento. Un "brackets"
 # mencionado hace días no debe validar el id que manda el modelo hoy.
 VENTANA_TRATAMIENTO = 12
@@ -258,10 +265,13 @@ class Herramientas:
         return cita
 
     def _ultimo_mensaje_paciente(self):
-        """Último mensaje del paciente (objeto), o None. Se usa para validar la confirmación."""
+        """Último mensaje del paciente (o del admin en su hilo), o None."""
+        roles = [MensajeWhatsApp.Rol.PACIENTE]
+        if notificaciones.es_numero_admin(self.conversacion.telefono):
+            roles.append(MensajeWhatsApp.Rol.HUMANO)
         return (
             MensajeWhatsApp.objects.filter(
-                conversacion=self.conversacion, rol=MensajeWhatsApp.Rol.PACIENTE
+                conversacion=self.conversacion, rol__in=roles
             )
             .order_by("-creado", "-pk")
             .first()
@@ -323,12 +333,31 @@ class Herramientas:
     def consultar_disponibilidad(self, args):
         sede = self._sede(args.get("sede_id"))
         fecha = self._fecha(args.get("fecha"))
+        tipo = None
+        tipo_id = self._entero(args.get("tipo_trabajo_id"))
+        if tipo_id is not None:
+            tipo = TipoTrabajo.objects.filter(
+                pk=tipo_id, activo=True, ambito__in=AMBITOS_INTERNOS
+            ).first()
+            if tipo is None:
+                raise ErrorHerramienta("Ese tipo de trabajo no existe o está inactivo.")
         abiertos = intervalos_abiertos(sede, fecha)
         if abiertos is not None and not abiertos:
             return {"sede": sede.nombre, "fecha": fecha.isoformat(), "abierta": False,
                     "motivo": motivo_cierre(sede, fecha)}
+        # El agente solo ofrece doctores internos: los contratados por sesión
+        # requieren confirmar su disponibilidad fuera del sistema.
+        consulta_doctores = Doctor.objects.filter(
+            activo=True, sedes=sede, tipo=Doctor.Tipo.PROPIO
+        )
+        if tipo is not None:
+            requeridas = list(tipo.especialidades.values_list("pk", flat=True))
+            if requeridas:
+                consulta_doctores = consulta_doctores.filter(
+                    especialidades__in=requeridas
+                )
         doctores = []
-        for doctor in Doctor.objects.filter(activo=True, sedes=sede).order_by("nombres"):
+        for doctor in consulta_doctores.distinct().order_by("nombres"):
             ocupadas = list(
                 Atencion.objects.filter(
                     doctor=doctor, fecha=fecha, estado__in=ESTADOS_QUE_OCUPAN
@@ -344,18 +373,112 @@ class Herramientas:
                 "doctor": f"{doctor.nombres} {doctor.apellidos}",
                 "horas_libres": huecos,
             })
-        return {
+        datos = {
             "sede": sede.nombre,
             "fecha": fecha.isoformat(),
             "duracion_minutos": DURACION_CITA_MINUTOS,
             "doctores": doctores,
         }
+        # Si no hay doctor interno pero sí uno por sesión, el agente no debe
+        # decir que no hay horarios: debe pedir disponibilidad a la clínica.
+        if not doctores and tipo is not None:
+            por_sesion = list(
+                disponibilidad_sesion.doctores_sesion_para(sede, tipo)
+            )
+            if por_sesion:
+                datos["requiere_solicitud"] = True
+                datos["doctores_por_sesion"] = [
+                    {
+                        "doctor_id": doctor.pk,
+                        "doctor": f"{doctor.nombres} {doctor.apellidos}",
+                    }
+                    for doctor in por_sesion
+                ]
+                datos["mensaje"] = (
+                    "Este tratamiento solo lo realiza un doctor por sesión. Usa "
+                    "solicitar_disponibilidad_doctor_sesion para pedir sus horarios "
+                    "a la clínica; no ofrezcas horarios inventados."
+                )
+        return datos
+
+    def solicitar_disponibilidad_doctor_sesion(self, args):
+        """
+        Pide a la clínica los horarios de un doctor por sesión. El agente no
+        puede calcularlos porque ese doctor no tiene agenda fija en el sistema.
+        """
+        sede = self._sede(args.get("sede_id"))
+        tipo_id = self._entero(args.get("tipo_trabajo_id"))
+        tipo = (
+            TipoTrabajo.objects.filter(
+                pk=tipo_id, activo=True, ambito__in=AMBITOS_INTERNOS
+            ).first()
+            if tipo_id
+            else None
+        )
+        if tipo is None:
+            raise ErrorHerramienta("Ese tipo de trabajo no existe o está inactivo.")
+        paciente = self._paciente_de_la_conversacion()
+
+        fecha = self._fecha(args["fecha"]) if args.get("fecha") else None
+        hora = None
+        if args.get("hora_inicio"):
+            hora = parse_time(str(args["hora_inicio"]))
+            if hora is None:
+                raise ErrorHerramienta("La hora debe tener formato HH:MM.")
+
+        if disponibilidad_sesion.doctores_internos_para(sede, tipo).exists():
+            raise ErrorHerramienta(
+                "Hay doctores internos para este tratamiento. Usa consultar_disponibilidad "
+                "y preparar_cita en vez de pedir disponibilidad a la clínica."
+            )
+        candidatos = list(disponibilidad_sesion.doctores_sesion_para(sede, tipo))
+        if not candidatos:
+            raise ErrorHerramienta(
+                "No hay ningún doctor activo en esa sede que realice este tratamiento. "
+                "Llama solicitar_revision_administrador."
+            )
+        doctor_id = self._entero(args.get("doctor_id"))
+        doctor = next(
+            (item for item in candidatos if item.pk == doctor_id), candidatos[0]
+        )
+        solicitud = disponibilidad_sesion.crear_solicitud(
+            self.conversacion,
+            doctor,
+            sede,
+            tipo,
+            fecha_deseada=fecha,
+            hora_deseada=hora,
+        )
+        return {
+            "solicitud": solicitud.pk,
+            "doctor_por_sesion": f"{doctor.nombres} {doctor.apellidos}",
+            "estado": solicitud.get_estado_display(),
+            "mensaje_para_paciente": (
+                "Estoy consultando con la clínica los horarios disponibles de este "
+                "tratamiento. En cuanto me confirmen, le escribo por aquí."
+            ),
+            "paciente": f"{paciente.nombres} {paciente.apellidos}",
+        }
+
+    def seleccionar_horario_sesion(self, args):
+        """Crea la cita con el horario que el paciente eligió de los ofrecidos."""
+        opcion = self._entero(args.get("opcion"))
+        try:
+            cita = disponibilidad_sesion.crear_cita_desde_opcion(
+                self.conversacion, opcion, self.request
+            )
+        except disponibilidad_sesion.DisponibilidadError as error:
+            raise ErrorHerramienta(str(error))
+        notificaciones.notificar_cita_creada(cita)
+        return disponibilidad_sesion.resumen_cita(cita)
 
     def consultar_tratamientos(self, args):
         """Catálogo activo con precio de referencia. Si no hay coincidencia, el modelo debe
         decir que consultará con el administrador (solicitar_revision_administrador)."""
         texto = str(args.get("texto") or "").strip()
-        tratamientos = TipoTrabajo.objects.filter(activo=True).order_by("nombre")
+        tratamientos = TipoTrabajo.objects.filter(
+            activo=True, ambito__in=AMBITOS_INTERNOS
+        ).order_by("nombre")
         if texto:
             # Sin depender de tildes ni de la ortografía exacta ("extracción" -> "Extraccion").
             tratamientos = [t for t in tratamientos if _coincide_busqueda(texto, t.nombre)]
@@ -501,16 +624,28 @@ class Herramientas:
     @staticmethod
     def _tratamiento_nombrado(textos):
         """Tratamiento activo que el paciente nombró en esos mensajes; el más reciente primero."""
-        catalogo = list(TipoTrabajo.objects.filter(activo=True))
+        catalogo = list(
+            TipoTrabajo.objects.filter(activo=True, ambito__in=AMBITOS_INTERNOS)
+        )
         for texto in reversed(textos):
             for tipo in catalogo:
                 if _tratamiento_mencionado([texto], tipo.nombre):
                     return tipo
         return None
 
-    def _doctor_libre(self, sede, fecha, inicio, fin, excluir_cita_id=None):
-        """Primer doctor activo de la sede sin otra cita que se cruce con ese horario."""
-        for doctor in Doctor.objects.filter(activo=True, sedes=sede).order_by("nombres", "apellidos"):
+    def _doctor_libre(self, sede, fecha, inicio, fin, tipo=None, excluir_cita_id=None):
+        """
+        Primer doctor interno de la sede, con la especialidad del tipo de trabajo,
+        sin otra cita que se cruce con ese horario.
+        """
+        consulta = Doctor.objects.filter(
+            activo=True, sedes=sede, tipo=Doctor.Tipo.PROPIO
+        )
+        if tipo is not None:
+            requeridas = list(tipo.especialidades.values_list("pk", flat=True))
+            if requeridas:
+                consulta = consulta.filter(especialidades__in=requeridas)
+        for doctor in consulta.distinct().order_by("nombres", "apellidos"):
             cruce = Atencion.objects.filter(
                 doctor=doctor, fecha=fecha, estado__in=ESTADOS_QUE_OCUPAN,
                 hora_inicio__lt=fin, hora_fin__gt=inicio,
@@ -539,7 +674,9 @@ class Herramientas:
         textos = self._textos_paciente()
         recientes = textos[-VENTANA_TRATAMIENTO:]
         tipo = TipoTrabajo.objects.filter(
-            pk=self._entero(args.get("tipo_trabajo_id")), activo=True
+            pk=self._entero(args.get("tipo_trabajo_id")),
+            activo=True,
+            ambito__in=AMBITOS_INTERNOS,
         ).first()
         if tipo is None or not _tratamiento_mencionado(recientes, tipo.nombre):
             # El modelo suele equivocar el id. Se usa el tratamiento que el paciente
@@ -560,10 +697,40 @@ class Herramientas:
         # Sin doctor concreto (el paciente dijo "cualquiera"): se elige uno libre en esa hora.
         doctor_id = self._entero(args.get("doctor_id"))
         if doctor_id is None:
-            doctor = self._doctor_libre(sede, fecha, inicio, fin)
+            doctor = self._doctor_libre(sede, fecha, inicio, fin, tipo=tipo)
             if doctor is None:
+                # Si el tratamiento solo lo realiza un doctor por sesión, no se
+                # responde con un error: se crea la solicitud y se avisa al admin.
+                if not disponibilidad_sesion.doctores_internos_para(sede, tipo).exists():
+                    candidatos = list(
+                        disponibilidad_sesion.doctores_sesion_para(sede, tipo)
+                    )
+                    if candidatos:
+                        solicitud = disponibilidad_sesion.crear_solicitud(
+                            self.conversacion,
+                            candidatos[0],
+                            sede,
+                            tipo,
+                            fecha_deseada=fecha,
+                            hora_deseada=inicio,
+                        )
+                        return {
+                            "solicitud_disponibilidad_creada": True,
+                            "solicitud": solicitud.pk,
+                            "doctor_por_sesion": (
+                                f"{candidatos[0].nombres} {candidatos[0].apellidos}"
+                            ),
+                            "mensaje_para_paciente": (
+                                "Estoy consultando con la clínica los horarios disponibles "
+                                "de este tratamiento. En cuanto me confirmen, le escribo "
+                                "por aquí."
+                            ),
+                        }
                 raise ErrorHerramienta(
-                    "No hay doctores libres en esa sede a esa hora. Consulta consultar_disponibilidad."
+                    "No hay doctores internos con la especialidad requerida libres en esa "
+                    "sede a esa hora. Consulta consultar_disponibilidad; si el tratamiento "
+                    "solo lo realiza un doctor por sesión, usa "
+                    "solicitar_disponibilidad_doctor_sesion."
                 )
         else:
             doctor = Doctor.objects.filter(pk=doctor_id, activo=True, sedes=sede).first()
@@ -625,6 +792,16 @@ class Herramientas:
             cambios["hora_inicio"] = inicio.strftime("%H:%M")
             cambios["hora_fin"] = fin.strftime("%H:%M")
 
+        # Tipo de trabajo que tendrá la cita, para elegir un doctor compatible.
+        tipo_para_doctor = cita.tipo_trabajo
+        tipo_nuevo_id = self._entero(args.get("tipo_trabajo_id"))
+        if tipo_nuevo_id is not None:
+            tipo_nuevo = TipoTrabajo.objects.filter(
+                pk=tipo_nuevo_id, activo=True, ambito__in=AMBITOS_INTERNOS
+            ).first()
+            if tipo_nuevo is not None:
+                tipo_para_doctor = tipo_nuevo
+
         doctor_id = self._entero(args.get("doctor_id"))
         if doctor_id is not None:
             doctor = Doctor.objects.filter(pk=doctor_id, activo=True, sedes=sede).first()
@@ -636,7 +813,7 @@ class Herramientas:
             # Cambia de sede sin decir doctor: se conserva el actual si atiende ahí,
             # o se asigna uno libre en el nuevo horario.
             doctor = self._doctor_libre(
-                sede, fecha, inicio, fin, excluir_cita_id=cita.pk
+                sede, fecha, inicio, fin, tipo=tipo_para_doctor, excluir_cita_id=cita.pk
             )
             if doctor is None:
                 raise ErrorHerramienta(
@@ -651,7 +828,9 @@ class Herramientas:
         if tipo_id is not None and tipo_id != cita.tipo_trabajo_id:
             textos = self._textos_paciente()
             recientes = textos[-3:]
-            tipo = TipoTrabajo.objects.filter(pk=tipo_id, activo=True).first()
+            tipo = TipoTrabajo.objects.filter(
+                pk=tipo_id, activo=True, ambito__in=AMBITOS_INTERNOS
+            ).first()
             if tipo is None or not _tratamiento_mencionado(textos, tipo.nombre):
                 # El modelo suele equivocar el id: se usa el tratamiento que el paciente nombró.
                 tipo = self._tratamiento_nombrado(recientes) or self._tratamiento_nombrado(textos)
@@ -733,6 +912,7 @@ class Herramientas:
         datos = borrador["datos"]
         tipo = borrador.get("tipo")
         cita_creada = cita_cancelada = cita_modificada = None
+        jornada_creada = None
 
         # 3. Se revalida y se guarda todo junto: o se aplica, o no cambia nada.
         with transaction.atomic():
@@ -789,6 +969,24 @@ class Herramientas:
                     "sede": cita.sede.nombre,
                     "doctor": f"{cita.doctor.nombres} {cita.doctor.apellidos}",
                 }
+            elif tipo == "atencion_externa":
+                serializer = JornadaExternaSerializer(data=datos)
+                if not serializer.is_valid():
+                    raise ErrorHerramienta(self._errores(serializer))
+                jornada_creada = serializer.save()
+                resultado = {
+                    "atencion_externa_creada": True,
+                    "fecha": jornada_creada.fecha.isoformat(),
+                    "hora_inicio": jornada_creada.hora_inicio.strftime("%H:%M"),
+                    "hora_fin": jornada_creada.hora_fin.strftime("%H:%M"),
+                    "clinica": jornada_creada.lugar.nombre,
+                    "doctor": (
+                        f"{jornada_creada.doctor.nombres} "
+                        f"{jornada_creada.doctor.apellidos}"
+                    ),
+                    "tipo_trabajo": jornada_creada.tipo_trabajo.nombre,
+                    "monto_cobrado": str(jornada_creada.monto_cobrado),
+                }
             else:
                 raise ErrorHerramienta("Acción pendiente desconocida.")
 
@@ -822,12 +1020,161 @@ class Herramientas:
             return {"error": str(error)}
 
 
+class HerramientasAdmin(Herramientas):
+    """Herramientas del administrador: registro de atenciones externas."""
+
+    def listar_clinicas_externas(self, args):
+        return [
+            {
+                "id": lugar.pk,
+                "nombre": lugar.nombre,
+                "direccion": lugar.direccion,
+                "contacto": lugar.contacto,
+            }
+            for lugar in LugarExterno.objects.filter(activo=True).order_by("nombre")
+        ]
+
+    def listar_doctores_admin(self, args):
+        return [
+            {
+                "id": doctor.pk,
+                "doctor": f"{doctor.nombres} {doctor.apellidos}",
+                "tipo": doctor.get_tipo_display(),
+                "especialidades": list(
+                    doctor.especialidades.values_list("nombre", flat=True)
+                ),
+            }
+            for doctor in Doctor.objects.filter(activo=True).order_by(
+                "apellidos", "nombres"
+            )
+        ]
+
+    def consultar_tipos_trabajo_externos(self, args):
+        return [
+            {
+                "id": tipo.pk,
+                "trabajo": tipo.nombre,
+                "precio_referencia": str(tipo.precio),
+                "ambito": tipo.get_ambito_display(),
+            }
+            for tipo in TipoTrabajo.objects.filter(
+                activo=True,
+                ambito__in=(TipoTrabajo.Ambito.EXTERNO, TipoTrabajo.Ambito.AMBOS),
+            ).order_by("nombre")
+        ]
+
+    def listar_atenciones_externas(self, args):
+        consulta = JornadaExterna.objects.select_related(
+            "doctor", "lugar", "tipo_trabajo"
+        )
+        desde = args.get("desde")
+        hasta = args.get("hasta")
+        doctor_id = self._entero(args.get("doctor_id"))
+        if desde:
+            consulta = consulta.filter(fecha__gte=desde)
+        if hasta:
+            consulta = consulta.filter(fecha__lte=hasta)
+        if doctor_id:
+            consulta = consulta.filter(doctor_id=doctor_id)
+        limite = min(max(self._entero(args.get("limite")) or 20, 1), 50)
+        return [
+            {
+                "fecha": jornada.fecha.isoformat(),
+                "hora_inicio": jornada.hora_inicio.strftime("%H:%M"),
+                "hora_fin": jornada.hora_fin.strftime("%H:%M"),
+                "clinica": jornada.lugar.nombre,
+                "doctor": f"{jornada.doctor.nombres} {jornada.doctor.apellidos}",
+                "tipo_trabajo": jornada.tipo_trabajo.nombre,
+                "monto_cobrado": str(jornada.monto_cobrado),
+                "observaciones": jornada.observaciones,
+            }
+            for jornada in consulta.order_by("-fecha", "-hora_inicio")[:limite]
+        ]
+
+    def preparar_atencion_externa(self, args):
+        doctor = Doctor.objects.filter(
+            pk=self._entero(args.get("doctor_id")), activo=True
+        ).first()
+        if doctor is None:
+            raise ErrorHerramienta(
+                "Ese doctor no existe o está inactivo. Usa listar_doctores_admin."
+            )
+        lugar = LugarExterno.objects.filter(
+            pk=self._entero(args.get("lugar_id")), activo=True
+        ).first()
+        if lugar is None:
+            raise ErrorHerramienta(
+                "Esa clínica externa no existe o está inactiva. Usa listar_clinicas_externas."
+            )
+        tipo = TipoTrabajo.objects.filter(
+            pk=self._entero(args.get("tipo_trabajo_id")),
+            activo=True,
+            ambito__in=(TipoTrabajo.Ambito.EXTERNO, TipoTrabajo.Ambito.AMBOS),
+        ).first()
+        if tipo is None:
+            raise ErrorHerramienta(
+                "Ese tipo de trabajo no existe, está inactivo o no es externo. "
+                "Usa consultar_tipos_trabajo_externos."
+            )
+        fecha = parse_date(str(args.get("fecha") or ""))
+        inicio = parse_time(str(args.get("hora_inicio") or ""))
+        fin = parse_time(str(args.get("hora_fin") or ""))
+        if fecha is None or inicio is None or fin is None:
+            raise ErrorHerramienta("Indica fecha AAAA-MM-DD y horas HH:MM.")
+        if fin <= inicio:
+            raise ErrorHerramienta("La hora de fin debe ser posterior a la de inicio.")
+
+        datos = {
+            "doctor": doctor.pk,
+            "lugar": lugar.pk,
+            "tipo_trabajo": tipo.pk,
+            "fecha": fecha.isoformat(),
+            "hora_inicio": inicio.strftime("%H:%M"),
+            "hora_fin": fin.strftime("%H:%M"),
+            "monto_cobrado": str(args.get("monto_cobrado") or "0"),
+            "observaciones": str(args.get("observaciones") or ""),
+        }
+        serializer = JornadaExternaSerializer(data=datos)
+        if not serializer.is_valid():
+            raise ErrorHerramienta(self._errores(serializer))
+        resumen = (
+            f"Atención externa: {doctor.nombres} {doctor.apellidos} en "
+            f"{lugar.nombre} el {fecha.strftime('%d/%m/%Y')} de "
+            f"{inicio.strftime('%H:%M')} a {fin.strftime('%H:%M')} "
+            f"({tipo.nombre}), cobro L {Decimal(datos['monto_cobrado']):,.2f}"
+        )
+        self._guardar_borrador("atencion_externa", datos, resumen)
+        return {"pendiente_confirmacion": resumen}
+
+    def ejecutar(self, nombre: str, argumentos: dict) -> dict:
+        if nombre not in NOMBRES_ADMIN:
+            return {"error": f"Herramienta desconocida: {nombre}"}
+        metodo = getattr(self, nombre, None)
+        if metodo is None:
+            return {"error": f"Herramienta desconocida: {nombre}"}
+        try:
+            return {"resultado": metodo(argumentos or {})}
+        except ErrorHerramienta as error:
+            return {"error": str(error)}
+
+
+NOMBRES_ADMIN = {
+    "listar_clinicas_externas",
+    "listar_doctores_admin",
+    "consultar_tipos_trabajo_externos",
+    "listar_atenciones_externas",
+    "preparar_atencion_externa",
+    "confirmar_accion",
+    "cancelar_accion",
+}
+
 NOMBRES_HERRAMIENTAS = {
     "listar_sedes", "consultar_disponibilidad", "consultar_mis_pacientes",
     "listar_mis_citas", "seleccionar_paciente", "preparar_paciente",
     "preparar_cita", "preparar_cancelacion_cita", "preparar_modificacion_cita",
     "confirmar_accion", "cancelar_accion",
     "consultar_tratamientos", "solicitar_revision_administrador",
+    "solicitar_disponibilidad_doctor_sesion", "seleccionar_horario_sesion",
 }
 
 
@@ -853,8 +1200,13 @@ DEFINICIONES = [
     _herramienta("listar_sedes", "Lista las sedes de la clínica con su id, nombre y dirección."),
     _herramienta(
         "consultar_disponibilidad",
-        "Horas libres de los doctores de una sede en una fecha. Úsala antes de proponer horarios.",
-        {"sede_id": ENTERO, "fecha": {**TEXTO, "description": "AAAA-MM-DD"}},
+        "Horas libres de los doctores internos de una sede en una fecha. Pasa el tipo de "
+        "trabajo para ver solo doctores con la especialidad adecuada. Úsala antes de proponer horarios.",
+        {
+            "sede_id": ENTERO,
+            "fecha": {**TEXTO, "description": "AAAA-MM-DD"},
+            "tipo_trabajo_id": {**ENTERO, "description": "Opcional; filtra por especialidad"},
+        },
         ["sede_id", "fecha"],
     ),
     _herramienta("consultar_mis_pacientes", "Pacientes registrados con el número de WhatsApp de esta conversación."),
@@ -892,6 +1244,27 @@ DEFINICIONES = [
             "hora_inicio": {**TEXTO, "description": "HH:MM"},
         },
         ["sede_id", "tipo_trabajo_id", "fecha", "hora_inicio"],
+    ),
+    _herramienta(
+        "solicitar_disponibilidad_doctor_sesion",
+        "Úsala cuando consultar_disponibilidad devuelva requiere_solicitud=true: el tratamiento "
+        "solo lo realiza un doctor por sesión y la clínica debe confirmar los horarios. Avisa al "
+        "paciente que estás consultando y no inventes horarios.",
+        {
+            "sede_id": ENTERO,
+            "tipo_trabajo_id": ENTERO,
+            "fecha": {**TEXTO, "description": "AAAA-MM-DD (opcional)"},
+            "hora_inicio": {**TEXTO, "description": "HH:MM (opcional)"},
+            "doctor_id": {**ENTERO, "description": "Opcional; si no, se usa el primero disponible"},
+        },
+        ["sede_id", "tipo_trabajo_id"],
+    ),
+    _herramienta(
+        "seleccionar_horario_sesion",
+        "Crea la cita con el horario que el paciente eligió de la lista que envió la clínica. "
+        "Usa el número de la opción (1, 2, 3...).",
+        {"opcion": {**ENTERO, "description": "Número de la opción ofrecida"}},
+        ["opcion"],
     ),
     _herramienta(
         "preparar_cancelacion_cita",
@@ -933,5 +1306,55 @@ DEFINICIONES = [
         "por ahora y que alguien de la clínica se comunicará con él.",
         {"motivo": {**TEXTO, "description": "Qué tratamiento o precio pidió el paciente"}},
         ["motivo"],
+    ),
+]
+
+
+DEFINICIONES_ADMIN = [
+    _herramienta(
+        "listar_clinicas_externas",
+        "Lista las clínicas externas activas con su id, dirección y contacto.",
+    ),
+    _herramienta(
+        "listar_doctores_admin",
+        "Lista los doctores activos con su id, tipo y especialidades.",
+    ),
+    _herramienta(
+        "consultar_tipos_trabajo_externos",
+        "Lista los tipos de trabajo que se pueden realizar en clínicas externas.",
+    ),
+    _herramienta(
+        "listar_atenciones_externas",
+        "Lista las últimas atenciones externas. Filtra opcionalmente por fecha y doctor.",
+        {
+            "desde": {**TEXTO, "description": "AAAA-MM-DD"},
+            "hasta": {**TEXTO, "description": "AAAA-MM-DD"},
+            "doctor_id": ENTERO,
+            "limite": {**ENTERO, "description": "Máximo 50; por defecto 20"},
+        },
+    ),
+    _herramienta(
+        "preparar_atencion_externa",
+        "Prepara una atención externa para confirmación. Valida que el doctor no tenga "
+        "citas internas ni otra atención externa en ese horario.",
+        {
+            "doctor_id": ENTERO,
+            "lugar_id": ENTERO,
+            "tipo_trabajo_id": ENTERO,
+            "fecha": {**TEXTO, "description": "AAAA-MM-DD"},
+            "hora_inicio": {**TEXTO, "description": "HH:MM"},
+            "hora_fin": {**TEXTO, "description": "HH:MM"},
+            "monto_cobrado": {**TEXTO, "description": "Monto en lempiras"},
+            "observaciones": TEXTO,
+        },
+        ["doctor_id", "lugar_id", "tipo_trabajo_id", "fecha", "hora_inicio", "hora_fin"],
+    ),
+    _herramienta(
+        "confirmar_accion",
+        "Guarda la atención externa preparada. Solo llámala cuando el administrador confirme.",
+    ),
+    _herramienta(
+        "cancelar_accion",
+        "Descarta la atención externa preparada si el administrador no la quiere.",
     ),
 ]

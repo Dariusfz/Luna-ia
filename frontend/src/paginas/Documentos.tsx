@@ -347,6 +347,7 @@ export default function Documentos() {
           columns={columnas}
           dataSource={data?.results}
           loading={isPending}
+          scroll={{ x: 'max-content' }}
           locale={{ emptyText: 'No hay documentos con estos filtros.' }}
           pagination={{
             current: pagina,

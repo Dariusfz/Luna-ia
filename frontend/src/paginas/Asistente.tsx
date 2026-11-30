@@ -217,17 +217,19 @@ function Burbuja({
       {!esUsuario && <Avatar style={{ backgroundColor: '#238781' }} icon={<RobotOutlined />} />}
       <div
         style={{
-          maxWidth: '80%',
+          maxWidth: '85%',
+          minWidth: 0,
           padding: '10px 14px',
           borderRadius: 12,
           background: esUsuario ? '#e6f4f3' : '#fafafa',
           border: '1px solid #f0f0f0',
           whiteSpace: esUsuario ? 'pre-wrap' : 'normal',
+          overflowWrap: 'anywhere',
         }}
       >
         {esUsuario ? <Typography.Text>{texto}</Typography.Text> : <TextoAsistente texto={texto} />}
         {grafica && (
-          <div style={{ marginTop: 12, minWidth: 320 }}>
+          <div style={{ marginTop: 12, width: '100%', minWidth: 0 }}>
             <Typography.Text strong>{grafica.titulo}</Typography.Text>
             <div style={{ marginTop: 8 }}>
               <GraficaResultado grafica={grafica} />

@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from sedes.models import Sede
+from servicios.models import TipoTrabajo
 from users.models import Doctor
 from users.permisos import EsAdmin, filtrar_por_sede, puede_usar_sede
 
@@ -93,8 +94,14 @@ class AtencionViewSet(viewsets.ModelViewSet):
         Horarios ocupados y libres de los doctores de una sede en una fecha.
 
         Parámetros: sede (obligatorio), fecha (AAAA-MM-DD, obligatorio),
-        doctor (opcional), hora_inicio y hora_fin (opcionales, ambos juntos) y
+        doctor (opcional), tipos_trabajo (ids separados por coma, opcional),
+        incluir_contratados (opcional; por defecto los doctores por sesión no
+        se listan), hora_inicio y hora_fin (opcionales, ambos juntos) y
         duracion en minutos (opcional, 5-240, por defecto 20).
+
+        Los doctores se filtran por las especialidades de los tipos de trabajo
+        indicados: deben cubrir al menos una especialidad de cada tipo que las
+        tenga definidas. Un tipo sin especialidades no restringe.
 
         Devuelve el horario configurado, los feriados del día, si la sede abre
         y, por doctor, las citas ocupadas y los huecos libres. Cuando se envían
@@ -120,8 +127,43 @@ class AtencionViewSet(viewsets.ModelViewSet):
                 {"fecha": "Usa el formato AAAA-MM-DD."}, status=status.HTTP_400_BAD_REQUEST
             )
 
+        tipos_texto = params.get("tipos_trabajo") or params.get("tipo_trabajo") or ""
+        ids_tipos = [
+            int(valor)
+            for valor in tipos_texto.split(",")
+            if valor.strip().isdigit()
+        ]
+        tipos = list(
+            TipoTrabajo.objects.filter(pk__in=ids_tipos, activo=True).prefetch_related(
+                "especialidades"
+            )
+        )
+        if tipos_texto.strip() and (
+            not ids_tipos or len(tipos) != len(set(ids_tipos))
+        ):
+            return Response(
+                {"tipos_trabajo": "Alguno de los tipos de trabajo no existe o está inactivo."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         doctores = Doctor.objects.filter(activo=True, sedes=sede)
         doctor_id = params.get("doctor", "")
+        incluir_contratados = params.get("incluir_contratados", "").lower() in (
+            "1",
+            "true",
+            "si",
+            "sí",
+        )
+        # Un doctor por sesión no tiene disponibilidad fija: no se ofrece como
+        # candidato automático. Si se pide uno explícitamente, sí se consulta.
+        if not doctor_id and not incluir_contratados:
+            doctores = doctores.filter(tipo=Doctor.Tipo.PROPIO)
+        # Cada tipo con especialidades exige que el doctor tenga al menos una.
+        for tipo in tipos:
+            requeridas = list(tipo.especialidades.values_list("pk", flat=True))
+            if requeridas:
+                doctores = doctores.filter(especialidades__in=requeridas)
+        doctores = doctores.prefetch_related("especialidades").distinct()
         if doctor_id:
             if not doctor_id.isdigit():
                 return Response(
@@ -131,7 +173,12 @@ class AtencionViewSet(viewsets.ModelViewSet):
             doctores = doctores.filter(pk=int(doctor_id))
             if not doctores.exists():
                 return Response(
-                    {"doctor": "El doctor no existe o no atiende en esa sede."},
+                    {
+                        "doctor": (
+                            "El doctor no existe, no atiende en esa sede o no tiene "
+                            "la especialidad requerida."
+                        )
+                    },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -185,6 +232,11 @@ class AtencionViewSet(viewsets.ModelViewSet):
             item = {
                 "doctor": doctor.pk,
                 "doctor_nombre": f"{doctor.nombres} {doctor.apellidos}",
+                "doctor_tipo": doctor.tipo,
+                "requiere_confirmacion": doctor.tipo == Doctor.Tipo.CONTRATADO,
+                "especialidades": list(
+                    doctor.especialidades.values_list("nombre", flat=True)
+                ),
                 "ocupados": [
                     {
                         "atencion": atencion.pk,
@@ -385,4 +437,25 @@ class JornadaExternaViewSet(viewsets.ModelViewSet):
     http_method_names = METODOS_SIN_BORRADO
 
     def get_queryset(self):
-        return JornadaExterna.objects.select_related("doctor", "lugar", "tipo_trabajo")
+        qs = JornadaExterna.objects.select_related("doctor", "lugar", "tipo_trabajo")
+        params = self.request.query_params
+        if params.get("doctor", "").isdigit():
+            qs = qs.filter(doctor_id=int(params["doctor"]))
+        if params.get("lugar", "").isdigit():
+            qs = qs.filter(lugar_id=int(params["lugar"]))
+        if params.get("tipo_trabajo", "").isdigit():
+            qs = qs.filter(tipo_trabajo_id=int(params["tipo_trabajo"]))
+        if params.get("desde"):
+            qs = qs.filter(fecha__gte=params["desde"])
+        if params.get("hasta"):
+            qs = qs.filter(fecha__lte=params["hasta"])
+        texto = params.get("q", "").strip()
+        if texto:
+            qs = qs.filter(
+                Q(lugar__nombre__icontains=texto)
+                | Q(doctor__nombres__icontains=texto)
+                | Q(doctor__apellidos__icontains=texto)
+                | Q(tipo_trabajo__nombre__icontains=texto)
+                | Q(observaciones__icontains=texto)
+            )
+        return qs

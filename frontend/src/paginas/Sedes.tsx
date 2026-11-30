@@ -1,22 +1,29 @@
 import { EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useQuery } from '@tanstack/react-query'
-import { Button, Card, Select, Space, Table, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Select, Space, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 
 import FormSede from '../componentes/FormSede'
+import { obtenerAcceso } from '../api/suscripciones'
 import { listarSedes, type FiltroSedeActiva, type Sede } from '../api/recursos'
 
 /** Solo el administrador ve esta página en el menú (la API también lo restringe). */
 export default function Sedes() {
   const [abierto, setAbierto] = useState(false)
   const [editando, setEditando] = useState<Sede | null>(null)
-  const [estado, setEstado] = useState<FiltroSedeActiva>('todas')
+  const [estado, setEstado] = useState<FiltroSedeActiva>('true')
 
   const { data, isPending } = useQuery({
     queryKey: ['sedes', estado],
     queryFn: () => listarSedes(estado),
   })
+
+  const { data: acceso } = useQuery({
+    queryKey: ['acceso'],
+    queryFn: obtenerAcceso,
+  })
+  const puedeAgregar = acceso?.puede_agregar_sede ?? true
 
   function nueva() {
     setEditando(null)
@@ -71,11 +78,20 @@ export default function Sedes() {
               { value: 'false', label: 'Inactivas' },
             ]}
           />
-          <Button type="primary" icon={<PlusOutlined />} onClick={nueva}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={nueva} disabled={!puedeAgregar}>
             Nueva sede
           </Button>
         </Space>
       </Space>
+      {!puedeAgregar && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`Tu plan permite ${acceso?.limites.sedes ?? 0} sede(s) activa(s)`}
+          description="Desactiva una sede o cambia de plan para agregar otra."
+        />
+      )}
       <FormSede abierto={abierto} sede={editando} onCerrar={() => setAbierto(false)} />
       <Table<Sede>
         rowKey="id"
@@ -83,6 +99,7 @@ export default function Sedes() {
         dataSource={data?.results}
         loading={isPending}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'No hay sedes con este filtro.' }}
       />
     </Card>

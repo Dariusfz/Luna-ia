@@ -129,20 +129,57 @@ class WebhookEvolutionTests(TestCase):
         self.assertFalse(MensajeWhatsApp.objects.exists())
 
     @override_settings(ADMIN_WHATSAPP="+50494165195")
-    def test_el_numero_del_administrador_pausa_el_agente_al_escribir(self):
+    def test_el_administrador_usa_el_agente_sin_pausar_el_hilo(self):
         telefono_admin = "+50494165195"
         ConversacionWhatsApp.objects.create(telefono=telefono_admin, agente_activo=True)
         with self.captureOnCommitCallbacks(execute=True):
             respuesta = self.api.post(
                 URL,
-                evento("Hola, escribo como administrador", jid="50494165195@s.whatsapp.net", wa_id="ADM1"),
+                evento("Registra una atención externa", jid="50494165195@s.whatsapp.net", wa_id="ADM1"),
                 format="json",
             )
         self.assertEqual(respuesta.status_code, 200)
         conversacion = ConversacionWhatsApp.objects.get(telefono=telefono_admin)
-        self.assertFalse(conversacion.agente_activo)
-        # No se guarda el mensaje del administrador una vez desactivado el agente.
-        self.assertFalse(MensajeWhatsApp.objects.filter(wa_message_id="ADM1").exists())
+        self.assertTrue(conversacion.agente_activo)
+        mensaje = MensajeWhatsApp.objects.get(wa_message_id="ADM1")
+        self.assertEqual(mensaje.rol, MensajeWhatsApp.Rol.HUMANO)
+        self.delay_texto.assert_called_once_with(mensaje.pk)
+
+    @override_settings(ADMIN_WHATSAPP="+50494165195")
+    def test_un_mensaje_saliente_no_pausa_el_hilo_del_administrador(self):
+        telefono_admin = "+50494165195"
+        ConversacionWhatsApp.objects.create(telefono=telefono_admin, agente_activo=True)
+        with self.captureOnCommitCallbacks(execute=True):
+            respuesta = self.api.post(
+                URL,
+                evento(
+                    "Mensaje manual de la clínica",
+                    jid="50494165195@s.whatsapp.net",
+                    from_me=True,
+                    wa_id="ADM-SALIENTE",
+                ),
+                format="json",
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        conversacion = ConversacionWhatsApp.objects.get(telefono=telefono_admin)
+        self.assertTrue(conversacion.agente_activo)
+        self.assertFalse(
+            MensajeWhatsApp.objects.filter(wa_message_id="ADM-SALIENTE").exists()
+        )
+        self.delay_texto.assert_not_called()
+
+    @override_settings(ADMIN_WHATSAPP="+50494165195")
+    def test_el_administrador_respeta_una_pausa_manual(self):
+        telefono_admin = "+50494165195"
+        ConversacionWhatsApp.objects.create(telefono=telefono_admin, agente_activo=False)
+        with self.captureOnCommitCallbacks(execute=True):
+            respuesta = self.api.post(
+                URL,
+                evento("Hola", jid="50494165195@s.whatsapp.net", wa_id="ADM2"),
+                format="json",
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertFalse(MensajeWhatsApp.objects.filter(wa_message_id="ADM2").exists())
         self.delay_texto.assert_not_called()
 
     def test_con_el_hilo_pausado_no_se_guarda_nada(self):

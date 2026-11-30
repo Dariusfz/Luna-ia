@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Form, Input, Modal, Select, message } from 'antd'
+import { Alert, Checkbox, Form, Input, Modal, Select, message } from 'antd'
 import { useEffect, useState } from 'react'
 
 import { consultarDisponibilidad } from '../api/atenciones'
 import { ApiError } from '../api/cliente'
-import { listarDoctores, listarTiposTrabajo } from '../api/catalogos'
+import { doctoresParaTipos, listarDoctores, listarTiposTrabajo } from '../api/catalogos'
 import { agendarEspera, type DatosAgendarEspera, type ListaEspera } from '../api/listaEspera'
 
 type Props = {
@@ -29,36 +29,58 @@ export default function FormAgendarEspera({ abierto, espera, onCerrar }: Props) 
   const [form] = Form.useForm<Valores>()
   const cliente = useQueryClient()
   const [fechaMinima] = useState(() => fechaLocal(new Date()))
+  const [incluirContratados, setIncluirContratados] = useState(false)
 
   const doctorElegido = Form.useWatch('doctor', form)
+  const tipoElegido = Form.useWatch('tipo_trabajo', form)
   const fechaElegida = Form.useWatch('fecha', form)
   const horaInicio = Form.useWatch('hora_inicio', form)
   const horaFin = Form.useWatch('hora_fin', form)
   const rangoValido = !!horaInicio && !!horaFin && horaFin > horaInicio
 
   const { data: doctores } = useQuery({
-    queryKey: ['doctores-sede-agendar', espera?.sede],
-    queryFn: () => listarDoctores(1, { sede: espera!.sede, activo: 'true' }),
+    queryKey: ['doctores-sede-agendar', espera?.sede, incluirContratados],
+    queryFn: () =>
+      listarDoctores(1, {
+        sede: espera!.sede,
+        activo: 'true',
+        tipo: incluirContratados ? null : 'propio',
+      }),
     enabled: abierto && !!espera,
   })
   const { data: tipos } = useQuery({
     queryKey: ['tipos-trabajo', 'true'],
     queryFn: () => listarTiposTrabajo('true'),
   })
+
+  const sinTipoTrabajo = !tipoElegido
+  const tiposSeleccionados = (tipos?.results ?? []).filter(
+    (tipo) => tipo.id === tipoElegido,
+  )
+  const doctoresCompatibles = doctoresParaTipos(
+    doctores?.results ?? [],
+    tiposSeleccionados,
+  )
+  const claveCompatibles = doctoresCompatibles.map((doctor) => doctor.id).join(',')
+
   const { data: disponibilidad } = useQuery({
     queryKey: [
       'disponibilidad-espera',
       espera?.id,
       doctorElegido,
+      tipoElegido,
       fechaElegida,
       horaInicio,
       horaFin,
+      incluirContratados,
     ],
     queryFn: () =>
       consultarDisponibilidad({
         sede: espera!.sede,
         doctor: doctorElegido!,
         fecha: fechaElegida!,
+        tipos_trabajo: tipoElegido ? [tipoElegido] : [],
+        incluir_contratados: incluirContratados,
         ...(rangoValido ? { hora_inicio: horaInicio!, hora_fin: horaFin! } : {}),
       }),
     enabled: abierto && !!espera && !!doctorElegido && !!fechaElegida,
@@ -66,6 +88,7 @@ export default function FormAgendarEspera({ abierto, espera, onCerrar }: Props) 
 
   useEffect(() => {
     if (!abierto || !espera) return
+    setIncluirContratados(!!espera.doctor)
     form.resetFields()
     form.setFieldsValue({
       doctor: espera.doctor ?? undefined,
@@ -79,6 +102,15 @@ export default function FormAgendarEspera({ abierto, espera, onCerrar }: Props) 
     })
   }, [abierto, espera, form, fechaMinima])
 
+  // El doctor debe poder realizar el tipo de trabajo de la espera.
+  useEffect(() => {
+    if (!doctorElegido || !doctores) return
+    if (!doctoresCompatibles.some((doctor) => doctor.id === doctorElegido)) {
+      form.setFieldValue('doctor', undefined)
+    }
+  }, [claveCompatibles, doctorElegido, doctores, doctoresCompatibles, form])
+
+  const requiereConfirmacion = disponibilidad?.doctores[0]?.requiere_confirmacion ?? false
   const ocupados = disponibilidad?.doctores[0]?.ocupados ?? []
   const horarioOcupado =
     rangoValido &&
@@ -189,15 +221,6 @@ export default function FormAgendarEspera({ abierto, espera, onCerrar }: Props) 
       )}
       <Form<Valores> form={form} layout="vertical" requiredMark={false} onFinish={enviar}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: 16 }}>
-          <Form.Item name="doctor" label="Doctor" rules={[{ required: true, message: 'Elige el doctor' }]}>
-            <Select
-              placeholder="Elige un doctor de la sede"
-              options={doctores?.results.map((d) => ({
-                value: d.id,
-                label: `${d.nombres} ${d.apellidos}`,
-              }))}
-            />
-          </Form.Item>
           <Form.Item
             name="tipo_trabajo"
             label="Tipo de trabajo"
@@ -206,6 +229,33 @@ export default function FormAgendarEspera({ abierto, espera, onCerrar }: Props) 
             <Select
               placeholder="Elige el tipo de trabajo"
               options={tipos?.results.map((t) => ({ value: t.id, label: t.nombre }))}
+            />
+          </Form.Item>
+          <Form.Item
+            name="doctor"
+            label="Doctor"
+            rules={[{ required: true, message: 'Elige el doctor' }]}
+            extra={
+              <Checkbox
+                checked={incluirContratados}
+                onChange={(e) => setIncluirContratados(e.target.checked)}
+                disabled={sinTipoTrabajo}
+              >
+                Mostrar doctores por sesión
+              </Checkbox>
+            }
+          >
+            <Select
+              disabled={sinTipoTrabajo}
+              placeholder={
+                sinTipoTrabajo
+                  ? 'Primero elige el tipo de trabajo'
+                  : 'Elige un doctor con la especialidad requerida'
+              }
+              options={doctoresCompatibles.map((d) => ({
+                value: d.id,
+                label: `${d.nombres} ${d.apellidos}${d.tipo === 'contratado' ? ' (por sesión)' : ''}`,
+              }))}
             />
           </Form.Item>
           <Form.Item name="fecha" label="Fecha" rules={[{ required: true, message: 'Elige la fecha' }]}>
@@ -219,6 +269,15 @@ export default function FormAgendarEspera({ abierto, espera, onCerrar }: Props) 
               <Input type="time" />
             </Form.Item>
           </div>
+          {requiereConfirmacion && (
+            <Alert
+              style={{ gridColumn: '1 / -1' }}
+              type="warning"
+              showIcon
+              message="Doctor por sesión"
+              description="Este doctor no tiene disponibilidad fija en el sistema. Confirma con él antes de agendar la cita."
+            />
+          )}
           {disponibilidad && (
             <Alert
               style={{ gridColumn: '1 / -1' }}

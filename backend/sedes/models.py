@@ -6,6 +6,16 @@ class Organizacion(models.Model):
     """Capa superior (multi-tenant futuro). Hoy existe una sola."""
 
     nombre = models.CharField(max_length=150)
+    # Control de consumo del LLM. 0 = sin límite. Al alcanzarlo se bloquean
+    # nuevas llamadas hasta el próximo mes o hasta subir el límite.
+    limite_tokens_llm_mensual = models.PositiveBigIntegerField(
+        default=0,
+        help_text="Tokens de IA incluidos por mes. 0 = sin límite.",
+    )
+    consumo_llm_bloqueado = models.BooleanField(
+        default=False,
+        help_text="Bloquea nuevas llamadas al LLM aunque queden tokens.",
+    )
     creada = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

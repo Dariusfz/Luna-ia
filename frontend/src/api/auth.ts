@@ -9,6 +9,7 @@ export type Usuario = {
   rol: 'admin' | 'doctor' | 'recepcionista' | 'asistente'
   sedes: { id: number; nombre: string }[]
   es_admin: boolean
+  es_superusuario: boolean
 }
 
 export type PasoLogin = 'completo' | 'verificar_2fa' | 'configurar_2fa'

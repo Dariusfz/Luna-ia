@@ -214,6 +214,12 @@ def _modulos_disponibles(usuario) -> str:
     return "\n".join(lineas) or "- (ninguno: tu rol no tiene consultas habilitadas)"
 
 
+def _organizacion(usuario):
+    """Organización del usuario para imputar el consumo de IA."""
+    sede = usuario.sedes.select_related("organizacion").first()
+    return sede.organizacion if sede else None
+
+
 def _prompt_sistema(usuario) -> str:
     hoy = timezone.localdate()
     ayer = hoy - timedelta(days=1)
@@ -444,7 +450,14 @@ class AsistenteView(APIView):
         sesion = f"ses_asistente_u{request.user.pk}"
 
         try:
-            mensaje = llm.chat(mensajes, _definiciones(request.user), session_id=sesion)
+            mensaje = llm.chat(
+                mensajes,
+                _definiciones(request.user),
+                session_id=sesion,
+                organizacion=_organizacion(request.user),
+                origen="asistente",
+                referencia=f"usuario:{request.user.pk}",
+            )
         except llm.LLMError:
             logger.exception("Fallo del LLM en el asistente interno")
             return Response(
@@ -500,7 +513,14 @@ class AsistenteView(APIView):
             )
         try:
             # Sin herramientas: el modelo solo redacta la respuesta con los resultados.
-            final = llm.chat(mensajes, [], session_id=sesion)
+            final = llm.chat(
+                mensajes,
+                [],
+                session_id=sesion,
+                organizacion=_organizacion(request.user),
+                origen="asistente",
+                referencia=f"usuario:{request.user.pk}",
+            )
         except llm.LLMError:
             logger.exception("Fallo del LLM al redactar la respuesta del asistente")
             return Response(

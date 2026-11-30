@@ -89,6 +89,7 @@ INSTALLED_APPS = [
     "analitica",
     "auditoria",
     "api_agente",
+    "suscripciones",
 ]
 
 MIDDLEWARE = [
@@ -97,6 +98,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "suscripciones.middleware.SuscripcionMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "simple_history.middleware.HistoryRequestMiddleware",
@@ -148,6 +150,40 @@ TWO_FACTOR_MAX_INTENTOS = 5
 FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:5173")
 INVITACION_HORAS_VALIDEZ = 72
 RECUPERACION_MINUTOS = 30
+
+# --- Suscripciones SaaS (monetización) --------------------------------------
+# La pasarela se elige por entorno; nunca se hardcodea proveedor ni credenciales.
+# `manual` no cobra: sirve para desarrollo y para activar clientes mientras
+# Paddle aprueba la cuenta. Valores: manual | paddle.
+PASARELA_PROVEEDOR = env("PASARELA_PROVEEDOR", default="manual")
+# sandbox | produccion. Cambia la URL base de la API de Paddle.
+PASARELA_MODO = env("PASARELA_MODO", default="sandbox")
+# Opcional: fuerza una URL base (por ejemplo un mock local en tests).
+PASARELA_API_URL = env("PASARELA_API_URL", default="")
+PASARELA_API_KEY = env("PASARELA_API_KEY", default="")
+PASARELA_CLIENT_TOKEN = env("PASARELA_CLIENT_TOKEN", default="")
+PASARELA_WEBHOOK_SECRET = env("PASARELA_WEBHOOK_SECRET", default="")
+# Ventana de tolerancia para la marca de tiempo de los webhooks (anti-replay).
+PASARELA_WEBHOOK_TOLERANCIA = env.int(
+    "PASARELA_WEBHOOK_TOLERANCIA_SEGUNDOS", default=300
+)
+# Allowlist de IPs de Paddle para el webhook. La lista NO se hardcodea: se lee
+# de {base}/ips (p. ej. https://api.paddle.com/ips) y se cachea una hora.
+PASARELA_WEBHOOK_IP_ALLOWLIST = env.bool(
+    "PASARELA_WEBHOOK_IP_ALLOWLIST", default=True
+)
+# Cambio de plan: Paddle cobra/abona el prorrateo de inmediato. Si el crédito
+# por días no usados supera el cobro, Paddle lo deja como saldo a favor.
+SUSCRIPCION_PRORRATEO_MODO = env(
+    "SUSCRIPCION_PRORRATEO_MODO", default="prorated_immediately"
+)
+# Minutos que se bloquea un nuevo checkout mientras el anterior no tiene webhook.
+SUSCRIPCION_MINUTOS_CHECKOUT = env.int(
+    "SUSCRIPCION_MINUTOS_CHECKOUT", default=30
+)
+SUSCRIPCION_DIAS_PRUEBA = env.int("SUSCRIPCION_DIAS_PRUEBA", default=14)
+SUSCRIPCION_DIAS_GRACIA = env.int("SUSCRIPCION_DIAS_GRACIA", default=7)
+SUSCRIPCION_MONEDA = env("SUSCRIPCION_MONEDA", default="USD")
 
 ROOT_URLCONF = "config.urls"
 
@@ -251,6 +287,15 @@ ADMIN_WHATSAPP = env("ADMIN_WHATSAPP", default="")
 # Interruptor general de esos avisos. En tests se apaga para no enviar mensajes reales.
 NOTIFICACIONES_WHATSAPP = env.bool("NOTIFICACIONES_WHATSAPP", default=not TESTING)
 
+# Recordatorios automáticos de citas (plan §7.11). n8n solo dispara los
+# endpoints; el envío y la interpretación de la respuesta viven en Django.
+RECORDATORIOS_WHATSAPP = env.bool("RECORDATORIOS_WHATSAPP", default=not TESTING)
+# Días de anticipación con los que se envían los recordatorios (1 = mañana).
+RECORDATORIOS_DIAS_ANTICIPACION = env.int("RECORDATORIOS_DIAS_ANTICIPACION", default=1)
+# Botones nativos de WhatsApp. Baileys no los muestra en todas las cuentas; si
+# fallan, el recordatorio se reenvía como texto con las opciones numeradas.
+RECORDATORIOS_BOTONES = env.bool("RECORDATORIOS_BOTONES", default=False)
+
 
 # Django REST Framework + OpenAPI
 REST_FRAMEWORK = {
@@ -281,6 +326,11 @@ LLM_MODEL = env("LLM_MODEL", default="qwen3:8b")
 LLM_TIMEOUT_SEGUNDOS = env.int("LLM_TIMEOUT_SEGUNDOS", default=120)
 LLM_REINTENTOS_429 = env.int("LLM_REINTENTOS_429", default=2)
 LLM_USER_AGENT = env("LLM_USER_AGENT", default="LUNA-IA/1.0")
+# Costo estimado para reportes. Se expresa por millón de tokens (USD por defecto).
+# No afecta el cobro real del proveedor; sirve para medir margen por clínica.
+LLM_COSTO_ENTRADA_POR_MILLON = env.float("LLM_COSTO_ENTRADA_POR_MILLON", default=0)
+LLM_COSTO_SALIDA_POR_MILLON = env.float("LLM_COSTO_SALIDA_POR_MILLON", default=0)
+LLM_MONEDA = env("LLM_MONEDA", default="USD")
 
 
 # Archivos: en desarrollo local; MinIO (S3) se conecta en la fase de documentos

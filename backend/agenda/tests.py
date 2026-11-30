@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from pacientes.models import Paciente
 from sedes.models import Feriado, HorarioSede, LugarExterno, Organizacion, Sede
-from servicios.models import TipoTrabajo
+from servicios.models import Especialidad, TipoTrabajo
 from users.models import Doctor, Usuario
 
 from .models import Atencion, JornadaExterna, ListaEspera
@@ -155,8 +155,11 @@ class JornadasExternasTests(TestCase):
         cls.recep = Usuario.objects.create_user("recep", password="x-Clave-2026!", rol="recepcionista")
         cls.recep.sedes.set([cls.sede_a])
         cls.doctora = Doctor.objects.create(tipo="propio", nombres="Marta", apellidos="Ruiz")
+        cls.doctora.sedes.set([cls.sede_a])
         cls.lugar = LugarExterno.objects.create(nombre="Hospital X")
-        cls.tipo = TipoTrabajo.objects.create(nombre="Extracción")
+        cls.tipo = TipoTrabajo.objects.create(
+            nombre="Extracción", ambito=TipoTrabajo.Ambito.EXTERNO
+        )
 
     def test_solo_admin_accede_a_jornadas(self):
         recep = APIClient()
@@ -184,6 +187,115 @@ class JornadasExternasTests(TestCase):
         admin.force_login(self.admin)
         nombres = [l["nombre"] for l in admin.get("/api/lugares-externos/").json()["results"]]
         self.assertEqual(nombres, ["Hospital X"])
+
+    def _datos_jornada(self, **cambios):
+        datos = {
+            "doctor": self.doctora.pk,
+            "lugar": self.lugar.pk,
+            "tipo_trabajo": self.tipo.pk,
+            "fecha": "2026-12-22",
+            "hora_inicio": "09:00",
+            "hora_fin": "10:00",
+            "monto_cobrado": "500",
+        }
+        datos.update(cambios)
+        return datos
+
+    def test_tipo_solo_interno_no_se_usa_en_jornada(self):
+        interno = TipoTrabajo.objects.create(nombre="Solo interna")
+        admin = APIClient()
+        admin.force_login(self.admin)
+        respuesta = admin.post(
+            "/api/jornadas-externas/",
+            self._datos_jornada(tipo_trabajo=interno.pk),
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("tipo_trabajo", respuesta.json())
+
+    def test_jornada_no_solapa_con_cita_interna(self):
+        paciente = Paciente.objects.create(
+            nombres="Ana", apellidos="López", direccion="X", sede_origen=self.sede_a
+        )
+        interno = TipoTrabajo.objects.create(nombre="Limpieza interna")
+        Atencion.objects.create(
+            sede=self.sede_a, doctor=self.doctora, paciente=paciente,
+            tipo_trabajo=interno, fecha=date(2026, 12, 22),
+            hora_inicio=time(9), hora_fin=time(10),
+        )
+        admin = APIClient()
+        admin.force_login(self.admin)
+        respuesta = admin.post(
+            "/api/jornadas-externas/",
+            self._datos_jornada(hora_inicio="09:30", hora_fin="10:30"),
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("hora_inicio", respuesta.json())
+
+    def test_jornada_no_solapa_con_otra_jornada(self):
+        JornadaExterna.objects.create(
+            doctor=self.doctora, lugar=self.lugar, tipo_trabajo=self.tipo,
+            fecha=date(2026, 12, 22), hora_inicio=time(9), hora_fin=time(10),
+        )
+        admin = APIClient()
+        admin.force_login(self.admin)
+        respuesta = admin.post(
+            "/api/jornadas-externas/",
+            self._datos_jornada(hora_inicio="09:30", hora_fin="10:30"),
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("hora_inicio", respuesta.json())
+
+    def test_cita_interna_no_solapa_con_jornada(self):
+        JornadaExterna.objects.create(
+            doctor=self.doctora, lugar=self.lugar, tipo_trabajo=self.tipo,
+            fecha=date(2026, 12, 22), hora_inicio=time(9), hora_fin=time(10),
+        )
+        paciente = Paciente.objects.create(
+            nombres="Ana", apellidos="López", direccion="X", sede_origen=self.sede_a
+        )
+        interno = TipoTrabajo.objects.create(nombre="Limpieza interna")
+        admin = APIClient()
+        admin.force_login(self.admin)
+        respuesta = admin.post(
+            "/api/atenciones/",
+            {
+                "sede": self.sede_a.pk,
+                "doctor": self.doctora.pk,
+                "paciente": paciente.pk,
+                "tipo_trabajo": interno.pk,
+                "fecha": "2026-12-22",
+                "hora_inicio": "09:30",
+                "hora_fin": "10:30",
+            },
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("externa", respuesta.json()["hora_inicio"][0])
+
+    def test_tipo_externo_no_se_usa_en_cita_interna(self):
+        paciente = Paciente.objects.create(
+            nombres="Ana", apellidos="López", direccion="X", sede_origen=self.sede_a
+        )
+        admin = APIClient()
+        admin.force_login(self.admin)
+        respuesta = admin.post(
+            "/api/atenciones/",
+            {
+                "sede": self.sede_a.pk,
+                "doctor": self.doctora.pk,
+                "paciente": paciente.pk,
+                "tipo_trabajo": self.tipo.pk,
+                "fecha": "2026-12-22",
+                "hora_inicio": "11:00",
+                "hora_fin": "12:00",
+            },
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("externa", str(respuesta.json()))
 
 
 class AccesoAnonimoTests(TestCase):
@@ -468,13 +580,21 @@ class DisponibilidadTests(TestCase):
         self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
         self.assertTrue(respuesta.json()["doctores"][0]["disponible"])
 
-    def test_sin_doctor_lista_todos_los_de_la_sede(self):
+    def test_sin_doctor_lista_solo_internos_por_defecto(self):
         respuesta = self._consultar()
         self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
         doctores = {d["doctor"]: d for d in respuesta.json()["doctores"]}
-        self.assertEqual(set(doctores), {self.doctor.pk, self.otro_doctor.pk})
-        self.assertEqual(doctores[self.doctor.pk]["ocupados"][0]["hora_inicio"], "09:00")
+        # El doctor contratado (por sesión) no se ofrece como disponible.
+        self.assertEqual(set(doctores), {self.otro_doctor.pk})
         self.assertEqual(doctores[self.otro_doctor.pk]["ocupados"], [])
+
+    def test_incluir_contratados_los_muestra(self):
+        respuesta = self._consultar(incluir_contratados="1")
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        doctores = {d["doctor"]: d for d in respuesta.json()["doctores"]}
+        self.assertEqual(set(doctores), {self.doctor.pk, self.otro_doctor.pk})
+        self.assertTrue(doctores[self.doctor.pk]["requiere_confirmacion"])
+        self.assertEqual(doctores[self.doctor.pk]["ocupados"][0]["hora_inicio"], "09:00")
 
     def test_no_permite_consultar_una_sede_ajena(self):
         respuesta = self._consultar(sede=self.sede_b.pk)
@@ -1058,3 +1178,135 @@ class OrigenAtencionTests(TestCase):
         )
         respuesta = self.api.get(f"/api/atenciones/{atencion_b.pk}/historial/")
         self.assertEqual(respuesta.status_code, status.HTTP_404_NOT_FOUND)
+
+
+class EspecialidadAlAgendarTests(TestCase):
+    """Solo se ofrecen y aceptan doctores con la especialidad del trabajo."""
+
+    @classmethod
+    def setUpTestData(cls):
+        org = Organizacion.objects.create(nombre="Clínica")
+        cls.sede = Sede.objects.create(organizacion=org, nombre="Sede A")
+        cls.recep = Usuario.objects.create_user(
+            "recep_esp", password="x-Clave-2026!", rol="recepcionista"
+        )
+        cls.recep.sedes.set([cls.sede])
+        cls.ortodoncia = Especialidad.objects.create(nombre="Ortodoncia")
+        cls.endodoncia = Especialidad.objects.create(nombre="Endodoncia")
+        cls.doctor_orto = Doctor.objects.create(
+            tipo="propio", nombres="Ana", apellidos="Ortiz"
+        )
+        cls.doctor_orto.sedes.set([cls.sede])
+        cls.doctor_orto.especialidades.set([cls.ortodoncia])
+        cls.doctor_endo = Doctor.objects.create(
+            tipo="propio", nombres="Beto", apellidos="López"
+        )
+        cls.doctor_endo.sedes.set([cls.sede])
+        cls.doctor_endo.especialidades.set([cls.endodoncia])
+        cls.doctor_sesion = Doctor.objects.create(
+            tipo="contratado", nombres="Carla", apellidos="Sesión"
+        )
+        cls.doctor_sesion.sedes.set([cls.sede])
+        cls.doctor_sesion.especialidades.set([cls.ortodoncia])
+        cls.brackets = TipoTrabajo.objects.create(nombre="Brackets", precio=1000)
+        cls.brackets.especialidades.set([cls.ortodoncia])
+        cls.endodoncia_tipo = TipoTrabajo.objects.create(
+            nombre="Endodoncia", precio=800
+        )
+        cls.endodoncia_tipo.especialidades.set([cls.endodoncia])
+        cls.limpieza = TipoTrabajo.objects.create(nombre="Limpieza", precio=300)
+        cls.paciente = Paciente.objects.create(
+            direccion="Col. Centro", nombres="Pac", apellidos="Uno", sede_origen=cls.sede
+        )
+        cls.fecha = date(2026, 12, 1)
+
+    def setUp(self):
+        self.api = APIClient()
+        self.api.force_login(self.recep)
+
+    def _datos(self, **cambios):
+        datos = {
+            "sede": self.sede.pk,
+            "doctor": self.doctor_orto.pk,
+            "paciente": self.paciente.pk,
+            "tipo_trabajo": self.brackets.pk,
+            "fecha": self.fecha.isoformat(),
+            "hora_inicio": "09:00",
+            "hora_fin": "10:00",
+        }
+        datos.update(cambios)
+        return datos
+
+    def test_rechaza_doctor_sin_la_especialidad_del_trabajo(self):
+        respuesta = self.api.post(
+            "/api/atenciones/",
+            self._datos(doctor=self.doctor_endo.pk),
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("doctor", respuesta.json())
+
+    def test_acepta_doctor_con_la_especialidad(self):
+        respuesta = self.api.post("/api/atenciones/", self._datos(), format="json")
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED)
+
+    def test_tipo_sin_especialidades_no_restringe(self):
+        respuesta = self.api.post(
+            "/api/atenciones/",
+            self._datos(doctor=self.doctor_endo.pk, tipo_trabajo=self.limpieza.pk),
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED)
+
+    def test_disponibilidad_filtra_por_especialidad(self):
+        respuesta = self.api.get(
+            "/api/atenciones/disponibilidad/",
+            {
+                "sede": self.sede.pk,
+                "fecha": self.fecha.isoformat(),
+                "tipos_trabajo": str(self.brackets.pk),
+            },
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        ids = {item["doctor"] for item in respuesta.json()["doctores"]}
+        # Solo el doctor interno de ortodoncia; se excluye el de endodoncia y
+        # la doctora por sesión.
+        self.assertEqual(ids, {self.doctor_orto.pk})
+
+    def test_disponibilidad_sin_tipo_muestra_todos_los_internos(self):
+        respuesta = self.api.get(
+            "/api/atenciones/disponibilidad/",
+            {"sede": self.sede.pk, "fecha": self.fecha.isoformat()},
+        )
+        ids = {item["doctor"] for item in respuesta.json()["doctores"]}
+        self.assertEqual(ids, {self.doctor_orto.pk, self.doctor_endo.pk})
+
+    def test_disponibilidad_explicita_incluye_doctor_por_sesion(self):
+        respuesta = self.api.get(
+            "/api/atenciones/disponibilidad/",
+            {
+                "sede": self.sede.pk,
+                "fecha": self.fecha.isoformat(),
+                "doctor": self.doctor_sesion.pk,
+                "tipos_trabajo": str(self.brackets.pk),
+            },
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        datos = respuesta.json()["doctores"]
+        self.assertEqual([item["doctor"] for item in datos], [self.doctor_sesion.pk])
+        self.assertTrue(datos[0]["requiere_confirmacion"])
+
+    def test_lista_espera_rechaza_doctor_incompatible(self):
+        respuesta = self.api.post(
+            "/api/lista-espera/",
+            {
+                "sede": self.sede.pk,
+                "paciente": self.paciente.pk,
+                "doctor": self.doctor_endo.pk,
+                "tipo_trabajo": self.brackets.pk,
+                "prioridad": 2,
+            },
+            format="json",
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("doctor", respuesta.json())

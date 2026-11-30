@@ -5,6 +5,7 @@ import type { TableProps } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
 
 import { obtenerUsuarioActual } from '../api/auth'
+import { obtenerAcceso } from '../api/suscripciones'
 import FormInvitacion from '../componentes/FormInvitacion'
 import FormUsuario from '../componentes/FormUsuario'
 import { ApiError } from '../api/cliente'
@@ -51,11 +52,18 @@ export default function Personal() {
 
   const { data: me } = useQuery({ queryKey: ['me'], queryFn: obtenerUsuarioActual })
 
+  const { data: acceso } = useQuery({
+    queryKey: ['acceso'],
+    queryFn: obtenerAcceso,
+  })
+  const puedeInvitar = acceso?.puede_agregar_usuario ?? true
+
   const cambiarEstado = useMutation({
     mutationFn: ({ id, activo: nuevo }: { id: number; activo: boolean }) => editarUsuario(id, { is_active: nuevo }),
     onSuccess: (_, { activo: nuevo }) => {
       message.success(nuevo ? 'Cuenta activada' : 'Cuenta desactivada')
       cliente.invalidateQueries({ queryKey: ['usuarios'] })
+      cliente.invalidateQueries({ queryKey: ['acceso'] })
     },
     onError: (e) => message.error(e instanceof ApiError ? e.message : 'No se pudo cambiar el estado.'),
   })
@@ -165,10 +173,20 @@ export default function Personal() {
             "Restablecer 2FA" solo si la persona perdió su teléfono y sus códigos de recuperación.
           </Typography.Text>
         </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setInvitarAbierto(true)}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setInvitarAbierto(true)} disabled={!puedeInvitar}>
           Invitar personal
         </Button>
       </Space>
+
+      {!puedeInvitar && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`Tu plan permite ${acceso?.limites.usuarios ?? 0} usuario(s)`}
+          description={`Actualmente hay ${acceso?.uso.usuarios ?? 0} entre personal activo e invitaciones pendientes. Desactiva un usuario o cambia de plan.`}
+        />
+      )}
 
       {aviso && (
         <Alert
@@ -211,7 +229,14 @@ export default function Personal() {
         />
       </Space>
 
-      <FormInvitacion abierto={invitarAbierto} onCerrar={() => setInvitarAbierto(false)} onEnviada={setAviso} />
+      <FormInvitacion
+        abierto={invitarAbierto}
+        onCerrar={() => setInvitarAbierto(false)}
+        onEnviada={(correo) => {
+          setAviso(correo)
+          cliente.invalidateQueries({ queryKey: ['acceso'] })
+        }}
+      />
       <FormUsuario usuario={editando} onCerrar={() => setEditando(null)} />
       <Table<UsuarioAdmin>
         rowKey="id"
@@ -219,6 +244,7 @@ export default function Personal() {
         dataSource={data?.results}
         loading={isPending}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'No hay personal con estos filtros.' }}
       />
     </Card>

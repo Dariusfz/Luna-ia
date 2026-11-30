@@ -6,6 +6,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import mixins, serializers, status
 from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -13,6 +14,9 @@ from rest_framework import viewsets
 from rest_framework.viewsets import GenericViewSet
 
 from .invitaciones import aceptar_invitacion, crear_invitacion
+
+from suscripciones.acceso import validar_limite_usuario
+from suscripciones.services import organizacion_de
 from .recuperacion import (
     MENSAJE_SOLICITUD,
     cerrar_sesiones,
@@ -266,6 +270,11 @@ class InvitacionViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, GenericV
     def create(self, request, *args, **kwargs):
         datos = InvitacionCrearSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
+        organizacion = organizacion_de(request.user)
+        if organizacion is not None:
+            error = validar_limite_usuario(organizacion, request.user)
+            if error:
+                raise ValidationError({"detail": error})
         invitacion = crear_invitacion(
             email=datos.validated_data["email"],
             rol=datos.validated_data["rol"],
@@ -319,6 +328,12 @@ class DoctorViewSet(viewsets.ModelViewSet):
         tipo = params.get("tipo", "")
         if tipo in Doctor.Tipo.values:
             qs = qs.filter(tipo=tipo)
+        especialidad = params.get("especialidad", "")
+        ids_especialidad = [
+            int(valor) for valor in especialidad.split(",") if valor.strip().isdigit()
+        ]
+        if ids_especialidad:
+            qs = qs.filter(especialidades__in=ids_especialidad)
         activo = params.get("activo", "todos")
         if activo == "true":
             qs = qs.filter(activo=True)

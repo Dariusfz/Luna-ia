@@ -1,4 +1,4 @@
-import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Card, Popconfirm, Select, Space, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { TableProps } from 'antd'
@@ -14,6 +14,7 @@ import {
   type HorarioSede,
 } from '../api/configuracion'
 import { listarSedes } from '../api/recursos'
+import FormCopiarHorarios from '../componentes/FormCopiarHorarios'
 import FormFeriado from '../componentes/FormFeriado'
 import FormHorarioSede from '../componentes/FormHorarioSede'
 
@@ -43,6 +44,7 @@ export default function Configuracion() {
 
   const [horarioAbierto, setHorarioAbierto] = useState(false)
   const [horarioEditando, setHorarioEditando] = useState<HorarioSede | null>(null)
+  const [copiarAbierto, setCopiarAbierto] = useState(false)
   const [feriadoAbierto, setFeriadoAbierto] = useState(false)
   const [feriadoEditando, setFeriadoEditando] = useState<Feriado | null>(null)
 
@@ -186,10 +188,18 @@ export default function Configuracion() {
         >
           Nuevo turno
         </Button>
+        <Button
+          icon={<CopyOutlined />}
+          onClick={() => setCopiarAbierto(true)}
+          disabled={sedeId === null || !horarios?.length}
+        >
+          Copiar a otras sedes
+        </Button>
       </Space>
       <Typography.Text type="secondary">
         Cada fila es un bloque continuo de atención. Para el almuerzo, crea un turno de mañana y
         otro de tarde. Si la sede no tiene turnos, las citas no se validan contra horario.
+        Usa «Copiar a otras sedes» para aplicar el mismo horario en toda la clínica.
       </Typography.Text>
       <Table<HorarioSede>
         rowKey="id"
@@ -197,6 +207,7 @@ export default function Configuracion() {
         dataSource={horarios}
         loading={cargandoHorarios}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'Esta sede no tiene turnos configurados.' }}
       />
     </Space>
@@ -218,6 +229,7 @@ export default function Configuracion() {
         dataSource={feriados}
         loading={cargandoFeriados}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'No hay feriados registrados.' }}
       />
     </Space>
@@ -245,6 +257,12 @@ export default function Configuracion() {
           onCerrar={() => setHorarioAbierto(false)}
         />
       )}
+      <FormCopiarHorarios
+        abierto={copiarAbierto}
+        origen={sedeId}
+        sedes={sedes?.results ?? []}
+        onCerrar={() => setCopiarAbierto(false)}
+      />
       <FormFeriado
         abierto={feriadoAbierto}
         feriado={feriadoEditando}

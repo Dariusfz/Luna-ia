@@ -41,6 +41,42 @@ def enviar_texto(telefono: str, texto: str) -> str | None:
         return None
 
 
+def enviar_botones(
+    telefono: str,
+    titulo: str,
+    descripcion: str,
+    botones: list[dict],
+    pie: str = "",
+) -> str | None:
+    """
+    Envía hasta 3 botones de respuesta rápida (Evolution `sendButtons`).
+
+    WhatsApp/Baileys no garantiza que los botones se muestren como tales en
+    todas las cuentas; por eso el recordatorio siempre incluye las opciones
+    numeradas en el texto y este envío se usa solo si RECORDATORIOS_BOTONES
+    está activo. Cada botón: {"id": "...", "texto": "..."}.
+    """
+    ruta = f"/message/sendButtons/{settings.EVOLUTION_INSTANCE}"
+    cuerpo = {
+        "number": _numero_whatsapp(telefono),
+        "title": titulo,
+        "description": descripcion,
+        "footer": pie,
+        "buttons": [
+            {"type": "reply", "displayText": b["texto"], "id": b["id"]}
+            for b in botones
+        ],
+    }
+    with _crear_cliente() as cliente:
+        respuesta = cliente.post(ruta, json=cuerpo)
+    if respuesta.status_code >= 400:
+        raise EvolutionError(f"sendButtons devolvió {respuesta.status_code}")
+    try:
+        return respuesta.json().get("key", {}).get("id")
+    except ValueError:
+        return None
+
+
 def descargar_audio(message_id: str, remote_jid: str) -> tuple[bytes, str]:
     """
     Descarga una nota de voz en memoria. Devuelve (bytes, mimetype).

@@ -2,13 +2,29 @@ from rest_framework import serializers
 
 from config.validadores import MENSAJE_TELEFONO, normalizar_telefono_hn
 
+from .horarios import copiar_horarios
 from .models import Feriado, HorarioSede, LugarExterno, Organizacion, Sede
 
 
 class SedeSerializer(serializers.ModelSerializer):
+    # Solo al crear: copia los turnos de una sede existente.
+    copiar_horarios_de = serializers.PrimaryKeyRelatedField(
+        queryset=Sede.objects.all(),
+        required=False,
+        allow_null=True,
+        write_only=True,
+    )
+
     class Meta:
         model = Sede
-        fields = ["id", "nombre", "direccion", "telefono", "activa"]
+        fields = [
+            "id",
+            "nombre",
+            "direccion",
+            "telefono",
+            "activa",
+            "copiar_horarios_de",
+        ]
 
     def validate_nombre(self, valor):
         return valor.strip()
@@ -19,17 +35,39 @@ class SedeSerializer(serializers.ModelSerializer):
         except ValueError:
             raise serializers.ValidationError(MENSAJE_TELEFONO)
 
+    def validate(self, datos):
+        origen = datos.get("copiar_horarios_de")
+        if origen is not None and not origen.horarios.exists():
+            raise serializers.ValidationError(
+                {"copiar_horarios_de": "La sede elegida no tiene horarios para copiar."}
+            )
+        return datos
+
     def create(self, datos):
+        origen = datos.pop("copiar_horarios_de", None)
         # Hoy existe una sola organización; se crea la primera vez.
         datos["organizacion"], _ = Organizacion.objects.get_or_create(nombre="Clínica")
-        return super().create(datos)
+        sede = super().create(datos)
+        if origen is not None:
+            copiar_horarios(origen, [sede])
+        return sede
+
+    def update(self, instance, datos):
+        origen = datos.pop("copiar_horarios_de", None)
+        sede = super().update(instance, datos)
+        if origen is not None:
+            copiar_horarios(origen, [sede], reemplazar=True)
+        return sede
 
 
 class LugarExternoSerializer(serializers.ModelSerializer):
     class Meta:
         model = LugarExterno
-        fields = ["id", "nombre", "direccion", "contacto", "activo"]
-        read_only_fields = fields
+        fields = ["id", "nombre", "direccion", "contacto", "activo", "observaciones"]
+        read_only_fields = ["id"]
+
+    def validate_nombre(self, valor):
+        return valor.strip()
 
 
 class HorarioSedeSerializer(serializers.ModelSerializer):

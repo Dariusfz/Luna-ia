@@ -20,6 +20,7 @@ import { obtenerUsuarioActual } from '../api/auth'
 import { listarListaEspera } from '../api/listaEspera'
 import { obtenerResumenCaja } from '../api/pagos'
 import { listarPacientes, listarSedes } from '../api/recursos'
+import ConsumoIA from '../componentes/ConsumoIA'
 import { COLOR_ESTADO, ETIQUETA_ESTADO, type EstadoAtencion } from '../constantes/atenciones'
 
 const etiquetaRol: Record<string, string> = {
@@ -148,6 +149,8 @@ export default function Inicio() {
         </Space>
       </div>
 
+      <ConsumoIA esAdmin={usuario?.es_admin === true} />
+
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} xl={8}>
           <Card>
@@ -261,6 +264,7 @@ export default function Inicio() {
               loading={cargandoHoy}
               pagination={false}
               size="small"
+              scroll={{ x: 'max-content' }}
               locale={{ emptyText: 'No hay citas ni atenciones registradas para hoy.' }}
             />
           </Card>

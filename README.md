@@ -60,6 +60,7 @@ Servicios disponibles:
 | Redis | `127.0.0.1:6379` |
 | MinIO (API / consola) | `127.0.0.1:9000` / `http://127.0.0.1:9001` (credenciales en `infra/.env`) |
 | Mailpit (correo de desarrollo) | `http://127.0.0.1:8025` |
+| n8n (recordatorios) | `http://127.0.0.1:5678` |
 
 ### 3. Configurar y ejecutar el backend
 
@@ -133,6 +134,162 @@ Vite reenvía `/api` a `http://127.0.0.1:8000`, por lo que no hace falta configu
 | API / Swagger | `http://127.0.0.1:8000/api/docs/` |
 | Admin de Django | `http://127.0.0.1:8000/admin/` |
 | Correo de desarrollo (Mailpit) | `http://127.0.0.1:8025` |
+| n8n (recordatorios) | `http://127.0.0.1:5678` |
+
+## Recordatorios automáticos (n8n)
+
+n8n solo dispara el horario; Django arma el mensaje, lo envía por Evolution y
+procesa la respuesta del paciente. El flujo está en
+[`infra/n8n/recordatorios-luna-ia.json`](infra/n8n/recordatorios-luna-ia.json).
+
+```bash
+# 1) Token de servicio para n8n (se muestra una sola vez)
+cd backend && python manage.py crear_token_agente n8n-recordatorios
+
+# 2) n8n queda en 127.0.0.1:5678 (en un servidor, usar túnel SSH)
+ssh -L 5678:127.0.0.1:5678 usuario@servidor
+
+# 3) En n8n: importar el workflow y crear una credencial Header Auth
+#    Name: Authorization
+#    Value: Bearer <token>
+```
+
+En desarrollo, cambia la URL de los dos nodos HTTP del workflow a
+`http://host.docker.internal:8000` (el backend corre en el host, no en Docker).
+En producción ya apunta a `http://backend:8000`.
+
+El workflow ejecuta cada día a las 16:00 (America/Tegucigalpa):
+
+1. `POST /api/agente/recordatorios/enviar/` → recordatorios a las citas de mañana.
+2. `POST /api/agente/recordatorios/resumen-admin/` → resumen de mañana al administrador.
+
+También se puede hacer a mano desde el menú **Recordatorios** del ERP (solo el
+administrador puede disparar los envíos): el botón **Enviar** de cada fila manda
+solo esa cita y **Reenviar** repite uno ya enviado; **Enviar a todos los
+pendientes** omite los que ya recibieron o respondieron. Variables: `RECORDATORIOS_WHATSAPP`,
+`RECORDATORIOS_DIAS_ANTICIPACION` y `RECORDATORIOS_BOTONES` (ver
+`backend/.env.example`). En producción con Meta Cloud API hace falta una
+plantilla aprobada para mensajes iniciados por la clínica.
+
+## Suscripción (cobro a la clínica con Paddle)
+
+El ERP puede cobrar la suscripción mensual/anual a la clínica con tarjeta. Django nunca
+recibe el número de tarjeta: el pago se completa en el checkout alojado de **Paddle**
+(merchant of record, admite vendedores en Honduras) y la activación llega por webhook.
+
+En desarrollo el proveedor por defecto es `manual`: la página **Suscripción** funciona,
+pero no cobra. Para probar cobros reales sin dinero usa el **sandbox** de Paddle:
+
+1. Crear la cuenta sandbox en `https://sandbox-vendors.paddle.com/signup`.
+2. Generar una API key de sandbox (contiene `_sdbx`) y ponerla en `backend/.env`
+   como `PASARELA_API_KEY`. La API key solo se usa desde el backend; no se
+   expone al navegador ni se sube al repositorio.
+3. Crear productos, precios, prueba de 7 días y overrides por país con:
+
+```bash
+python manage.py crear_catalogo_paddle --dry-run   # muestra los payloads
+python manage.py crear_catalogo_paddle             # crea en Paddle y guarda los IDs
+```
+
+El comando es idempotente: omite los productos/precios que ya estén configurados
+en `Plan.producto_externo_id`, `price_externo_mensual` y `price_externo_anual`.
+Precios iniciales (ajustables en `CATALOGO` dentro del comando):
+
+| Plan | USD/mes | USD/año | GBP/mes · año | EUR/mes · año | AUD/mes · año |
+|---|---|---|---|---|---|
+| Básico | 49 | 490 | 39 · 390 | 45 · 450 | 75 · 750 |
+| Profesional | 99 | 990 | 79 · 790 | 89 · 890 | 149 · 1,490 |
+| Clínica | 149 | 1,490 | 119 · 1,190 | 135 · 1,350 | 225 · 2,250 |
+
+Los overrides aplican a Reino Unido (`GB`), Irlanda (`IE`) y Australia (`AU`).
+Cada precio incluye `trial_period` de 7 días con método de pago obligatorio. Al
+terminar, el comando imprime el mapeo `pro_...` / `pri_...` y actualiza los
+planes del ERP; no hay que pegar IDs a mano.
+
+El cobro se completa en la ruta pública **`/pagar`** con Paddle.js. Cada entorno
+necesita además:
+
+- **Client token** en `PASARELA_CLIENT_TOKEN` (empieza con `test_` en sandbox).
+  Se crea en Developer Tools → Authentication o con `POST /client-tokens`.
+- **Default payment link** en Paddle → Checkout → Checkout configuration,
+  apuntando a `https://tu-dominio/pagar`. Sin esto Paddle rechaza crear
+  transacciones. En sandbox se puede fijar por API con
+  `PATCH /settings/checkout-url`.
+- **Webhook** en Developer Tools → Notifications apuntando a
+  `https://tu-dominio/api/suscripciones/webhooks/paddle/`, con los eventos de
+  suscripción, `transaction.completed`, `transaction.payment_failed` y
+  `adjustment.created`. El secreto (`pdl_ntfset_...`) va en
+  `PASARELA_WEBHOOK_SECRET`.
+
+En el sandbox actual ya están creados el catálogo, el client token, el default
+payment link (`https://lunaia.lat/pagar`) y el webhook.
+
+### Cambios de plan, cobro automático y crédito
+
+Cuando la organización ya tiene una suscripción pagada, el botón de otro plan
+**no crea un checkout nuevo**: hace `PATCH /subscriptions/{id}` sobre la misma
+suscripción. El backend bloquea un segundo checkout (HTTP 409) para evitar dos
+suscripciones cobrándose a la vez.
+
+- **Mejora de plan:** Paddle calcula el prorrateo al minuto, descuenta los días
+  no usados del plan actual y **cobra automáticamente a la tarjeta** la
+  diferencia (`prorated_immediately`).
+- **Bajada de plan:** si el crédito por los días no usados supera el cobro, el
+  sobrante queda como **saldo a favor del cliente** en Paddle y se aplica solo a
+  las próximas facturas. La página **Suscripción** muestra ese saldo.
+- **Periodo de prueba:** Paddle no permite cobrar cambios durante el trial; el
+  cambio se aplica con `do_not_bill` (sin cobro) y el primer pago ocurre al
+  terminar la prueba.
+- **Antes de confirmar**, el frontend muestra el desglose: cobro inmediato,
+  crédito aplicado, crédito que queda a favor y próxima renovación.
+
+El monto y el crédito los calcula Paddle; el ERP no hace aritmética de dinero.
+
+### Módulos y límites por plan
+
+Cada plan define qué módulos incluye (`Plan.modulos`) y cuántas sedes/usuarios
+permite. El backend lo aplica con un middleware: si el módulo no está en el plan,
+la API responde `403 modulo_no_incluido`; si la suscripción está vencida, solo
+permite lectura. Los superusuarios de soporte no quedan limitados.
+
+| Plan | Módulos incluidos | Sedes | Usuarios |
+|---|---|---:|---:|
+| Básico | Pacientes, agenda, historia, documentos, caja, WhatsApp | 1 | 5 |
+| Profesional | Los anteriores + métricas, asistente IA y atenciones externas | 2 | 15 |
+| Clínica | Todos + inventario | 3 | 40 |
+
+Los límites se validan al crear sedes e invitaciones. El frontend oculta los
+módulos no incluidos, bloquea las rutas directas y desactiva los botones cuando
+se alcanzó el límite. Los módulos se editan en **Admin → Planes** con casillas.
+
+> **Soporte:** los superusuarios (`is_superuser=True`) ven todos los módulos y no
+> tienen límites. Para probar el gating usá un usuario con rol `admin` que **no**
+> sea superusuario; la página Suscripción muestra un aviso cuando la sesión es de
+> soporte.
+
+### Límites de IA por plan
+
+| Plan | Tokens de IA al mes |
+|---|---:|
+| Básico | 2,000,000 |
+| Profesional | 10,000,000 |
+| Clínica | 25,000,000 |
+
+El límite es un **pozo común por organización**: lo comparten el agente de WhatsApp,
+el asistente interno y todos los usuarios. El costo real del proveedor es de
+centavos por millón, así que el límite funciona como protección de uso, no como
+fuente de margen. Se edita en **Admin → Planes**.
+
+4. Exponer el backend con un túnel (`cloudflared tunnel --url http://127.0.0.1:8000`)
+   y registrar el webhook en Paddle:
+   `https://tu-tunel/api/suscripciones/webhooks/paddle/`.
+5. Pagar desde el ERP con las tarjetas de prueba del sandbox (`4242 4242 4242 4242`,
+   `4000 0038 0000 0446` para 3DS, `4000 0027 6000 3184` para probar un fallo de
+   renovación). La activación debe verse en la página **Suscripción** en segundos.
+
+Para producción: aprobar la cuenta en Paddle, recrear productos/precios en live,
+configurar credenciales live con `PASARELA_MODO=produccion`, registrar el webhook del
+dominio real y hacer un cobro pequeño de prueba.
 
 ## Variables de entorno
 
@@ -164,6 +321,9 @@ referencia: [`infra/.env.example`](infra/.env.example). `DATABASE_URL` en
 | `LLM_BASE_URL` | Endpoint compatible-OpenAI | `http://127.0.0.1:11434/v1` |
 | `LLM_API_KEY` | Clave del proveedor LLM | vacío en dev |
 | `LLM_MODEL` | Modelo a usar | `qwen3:8b` |
+| `RECORDATORIOS_WHATSAPP` | Activa los recordatorios de citas | `True` |
+| `RECORDATORIOS_DIAS_ANTICIPACION` | Días de anticipación del recordatorio | `1` |
+| `RECORDATORIOS_BOTONES` | Intenta botones nativos de WhatsApp | `False` |
 
 ### Correo real (Gmail u otro SMTP)
 

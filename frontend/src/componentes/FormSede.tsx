@@ -1,9 +1,15 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Form, Input, Modal, Switch, message } from 'antd'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Form, Input, Modal, Select, Switch, message } from 'antd'
 import { useEffect } from 'react'
 
 import { ApiError } from '../api/cliente'
-import { crearSede, editarSede, type DatosSede, type Sede } from '../api/recursos'
+import {
+  crearSede,
+  editarSede,
+  listarSedes,
+  type DatosSede,
+  type Sede,
+} from '../api/recursos'
 import CampoTelefono from './CampoTelefono'
 
 type Props = {
@@ -18,6 +24,12 @@ export default function FormSede({ abierto, sede, onCerrar }: Props) {
   const cliente = useQueryClient()
   const editando = sede !== null
 
+  const { data: sedes } = useQuery({
+    queryKey: ['sedes', 'true'],
+    queryFn: () => listarSedes('true'),
+    enabled: abierto && !editando,
+  })
+
   useEffect(() => {
     if (abierto) {
       form.setFieldsValue({
@@ -25,15 +37,26 @@ export default function FormSede({ abierto, sede, onCerrar }: Props) {
         direccion: sede?.direccion ?? '',
         telefono: sede?.telefono ?? '',
         activa: sede?.activa ?? true,
+        copiar_horarios_de: null,
       })
     }
   }, [abierto, sede, form])
 
   const guardar = useMutation({
     mutationFn: (datos: DatosSede) => (editando ? editarSede(sede.id, datos) : crearSede(datos)),
-    onSuccess: () => {
-      message.success(editando ? 'Sede actualizada' : 'Sede creada')
+    onSuccess: (_, datos) => {
+      const copio = !editando && datos.copiar_horarios_de
+      message.success(
+        editando
+          ? 'Sede actualizada'
+          : copio
+            ? 'Sede creada con los horarios copiados'
+            : 'Sede creada. Configura sus horarios en Configuración → Horarios.',
+      )
       cliente.invalidateQueries({ queryKey: ['sedes'] })
+      cliente.invalidateQueries({ queryKey: ['horarios'] })
+      cliente.invalidateQueries({ queryKey: ['disponibilidad'] })
+      cliente.invalidateQueries({ queryKey: ['acceso'] })
       onCerrar()
     },
     onError: (e) => {
@@ -62,6 +85,22 @@ export default function FormSede({ abierto, sede, onCerrar }: Props) {
         <Form.Item name="telefono" label="Teléfono">
           <CampoTelefono />
         </Form.Item>
+        {!editando && (
+          <Form.Item
+            name="copiar_horarios_de"
+            label="Horarios de la nueva sede"
+            extra="Puedes copiar los turnos de una sede existente o dejarlo vacío para configurarlos uno por uno después."
+          >
+            <Select
+              allowClear
+              placeholder="No copiar (configurar después)"
+              options={sedes?.results.map((item) => ({
+                value: item.id,
+                label: item.nombre,
+              }))}
+            />
+          </Form.Item>
+        )}
         {editando && (
           <Form.Item name="activa" label="Activa" valuePropName="checked">
             <Switch />

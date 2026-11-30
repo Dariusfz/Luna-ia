@@ -36,6 +36,27 @@ export default function TiposTrabajo() {
 
   const columnas: TableProps<TipoTrabajo>['columns'] = [
     { title: 'Nombre', dataIndex: 'nombre', key: 'nombre' },
+    {
+      title: 'Ámbito',
+      dataIndex: 'ambito',
+      key: 'ambito',
+      render: (ambito: string) => (
+        <Tag color={ambito === 'interno' ? 'blue' : ambito === 'externo' ? 'purple' : 'green'}>
+          {ambito === 'interno'
+            ? 'Clínica'
+            : ambito === 'externo'
+              ? 'Externo'
+              : 'Ambos'}
+        </Tag>
+      ),
+    },
+    {
+      title: 'Especialidades',
+      dataIndex: 'especialidades_nombres',
+      key: 'especialidades',
+      render: (nombres: string[]) =>
+        nombres.length ? nombres.map((n) => <Tag key={n}>{n}</Tag>) : <Tag>General</Tag>,
+    },
     { title: 'Descripción', dataIndex: 'descripcion', key: 'desc', render: (v: string) => v || '-' },
     {
       title: 'Precio',
@@ -136,6 +157,7 @@ export default function TiposTrabajo() {
         dataSource={data?.results}
         loading={isPending}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'Aún no hay tipos de trabajo.' }}
       />
     </Card>

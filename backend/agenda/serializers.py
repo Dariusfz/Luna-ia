@@ -6,7 +6,7 @@ from rest_framework import serializers
 
 from config.validadores import MENSAJE_MONTO_MAXIMO, MONTO_MAXIMO
 from pacientes.querysets import pacientes_visibles
-from servicios.models import TipoTrabajo
+from servicios.models import TipoTrabajo, doctor_puede_realizar
 from users.models import Doctor
 from users.permisos import puede_usar_sede
 
@@ -221,6 +221,10 @@ class AtencionSerializer(serializers.ModelSerializer):
     def validate_tipo_trabajo(self, tipo):
         if not tipo.activo:
             raise serializers.ValidationError("Este tipo de trabajo está inactivo.")
+        if not tipo.disponible_en_clinica:
+            raise serializers.ValidationError(
+                "Este tipo de trabajo es solo para atenciones externas."
+            )
         return tipo
 
     def validate_tipos_trabajo(self, tipos):
@@ -238,6 +242,10 @@ class AtencionSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     f"El tipo de trabajo «{tipo.nombre}» está inactivo."
                 )
+            if not tipo.disponible_en_clinica:
+                raise serializers.ValidationError(
+                    f"El tipo de trabajo «{tipo.nombre}» es solo para atenciones externas."
+                )
             vistos.add(tipo.pk)
         return tipos
 
@@ -247,6 +255,18 @@ class AtencionSerializer(serializers.ModelSerializer):
         if valor > MONTO_MAXIMO:
             raise serializers.ValidationError(MENSAJE_MONTO_MAXIMO)
         return valor
+
+    def _tipos_efectivos(self, data):
+        """Tipos de trabajo que tendrá la cita después de aplicar los cambios."""
+        tipos = data.get("tipos_trabajo")
+        if tipos is not None:
+            return list(tipos)
+        tipo = data.get("tipo_trabajo")
+        if tipo is not None:
+            return [tipo]
+        if self.instance is not None:
+            return [trabajo.tipo_trabajo for trabajo in self.instance.trabajos.all()]
+        return []
 
     def validate(self, data):
         tipos = data.get("tipos_trabajo")
@@ -274,6 +294,36 @@ class AtencionSerializer(serializers.ModelSerializer):
         if sede and doctor and not doctor.sedes.filter(pk=sede.pk).exists():
             raise serializers.ValidationError(
                 {"doctor": "Este doctor no tiene asignada la sede seleccionada."}
+            )
+        # El doctor debe cubrir la especialidad de cada tipo de trabajo elegido.
+        # Los tipos sin especialidades (trabajo general) no restringen.
+        tipos_efectivos = self._tipos_efectivos(data)
+        valida_especialidad = self.instance is None or bool(
+            {"doctor", "tipos_trabajo", "tipo_trabajo"} & set(data.keys())
+        )
+        if (
+            valida_especialidad
+            and doctor
+            and not doctor_puede_realizar(doctor, tipos_efectivos)
+        ):
+            especialidades_doctor = set(
+                doctor.especialidades.values_list("pk", flat=True)
+            )
+            faltantes = [
+                tipo.nombre
+                for tipo in tipos_efectivos
+                if tipo.especialidades.exists()
+                and not tipo.especialidades.filter(
+                    pk__in=especialidades_doctor
+                ).exists()
+            ]
+            raise serializers.ValidationError(
+                {
+                    "doctor": (
+                        "El doctor no tiene la especialidad requerida para: "
+                        f"{', '.join(faltantes)}."
+                    )
+                }
             )
         paciente = data.get("paciente", getattr(self.instance, "paciente", None))
         estado = data.get("estado", getattr(self.instance, "estado", Atencion.Estado.PENDIENTE))
@@ -332,6 +382,20 @@ class AtencionSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"hora_inicio": "El doctor ya tiene una cita en ese horario."}
                 )
+            # Tampoco puede coincidir con una atención externa del mismo doctor.
+            if JornadaExterna.objects.filter(
+                doctor=doctor,
+                fecha=fecha,
+                hora_inicio__lt=fin,
+                hora_fin__gt=inicio,
+            ).exists():
+                raise serializers.ValidationError(
+                    {
+                        "hora_inicio": (
+                            "El doctor tiene una atención externa en ese horario."
+                        )
+                    }
+                )
             if choques_paciente.exists():
                 raise serializers.ValidationError(
                     {"hora_inicio": "El paciente ya tiene una cita en ese horario."}
@@ -340,13 +404,22 @@ class AtencionSerializer(serializers.ModelSerializer):
 
 
 class JornadaExternaSerializer(serializers.ModelSerializer):
+    doctor_nombre = serializers.SerializerMethodField()
+    lugar_nombre = serializers.CharField(source="lugar.nombre", read_only=True)
+    tipo_trabajo_nombre = serializers.CharField(
+        source="tipo_trabajo.nombre", read_only=True
+    )
+
     class Meta:
         model = JornadaExterna
         fields = [
             "id",
             "doctor",
+            "doctor_nombre",
             "lugar",
+            "lugar_nombre",
             "tipo_trabajo",
+            "tipo_trabajo_nombre",
             "fecha",
             "hora_inicio",
             "hora_fin",
@@ -356,6 +429,33 @@ class JornadaExternaSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "creada"]
 
+    def get_doctor_nombre(self, obj) -> str:
+        return f"{obj.doctor.nombres} {obj.doctor.apellidos}"
+
+    def validate_doctor(self, doctor):
+        if not doctor.activo:
+            raise serializers.ValidationError("El doctor está inactivo.")
+        return doctor
+
+    def validate_lugar(self, lugar):
+        if not lugar.activo:
+            raise serializers.ValidationError("El lugar externo está inactivo.")
+        return lugar
+
+    def validate_tipo_trabajo(self, tipo):
+        if not tipo.activo:
+            raise serializers.ValidationError("Este tipo de trabajo está inactivo.")
+        if not tipo.disponible_en_externa:
+            raise serializers.ValidationError(
+                "Este tipo de trabajo es solo para la clínica, no para atenciones externas."
+            )
+        return tipo
+
+    def validate_monto_cobrado(self, valor):
+        if valor is not None and valor < 0:
+            raise serializers.ValidationError("El cobro no puede ser negativo.")
+        return valor
+
     def validate(self, data):
         inicio = data.get("hora_inicio", getattr(self.instance, "hora_inicio", None))
         fin = data.get("hora_fin", getattr(self.instance, "hora_fin", None))
@@ -363,6 +463,41 @@ class JornadaExternaSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"hora_fin": "La hora de fin debe ser posterior a la de inicio."}
             )
+        doctor = data.get("doctor", getattr(self.instance, "doctor", None))
+        fecha = data.get("fecha", getattr(self.instance, "fecha", None))
+        if doctor and fecha and inicio and fin:
+            # El doctor no puede estar en una cita interna a la misma hora.
+            interno = Atencion.objects.filter(
+                doctor=doctor,
+                fecha=fecha,
+                hora_inicio__lt=fin,
+                hora_fin__gt=inicio,
+            ).exclude(estado=Atencion.Estado.CANCELADA)
+            if interno.exists():
+                raise serializers.ValidationError(
+                    {
+                        "hora_inicio": (
+                            "El doctor ya tiene una cita interna en ese horario."
+                        )
+                    }
+                )
+            # Tampoco en otra atención externa.
+            externas = JornadaExterna.objects.filter(
+                doctor=doctor,
+                fecha=fecha,
+                hora_inicio__lt=fin,
+                hora_fin__gt=inicio,
+            )
+            if self.instance is not None:
+                externas = externas.exclude(pk=self.instance.pk)
+            if externas.exists():
+                raise serializers.ValidationError(
+                    {
+                        "hora_inicio": (
+                            "El doctor ya tiene otra atención externa en ese horario."
+                        )
+                    }
+                )
         return data
 
 
@@ -437,6 +572,10 @@ class ListaEsperaSerializer(serializers.ModelSerializer):
     def validate_tipo_trabajo(self, tipo):
         if not tipo.activo:
             raise serializers.ValidationError("Este tipo de trabajo está inactivo.")
+        if not tipo.disponible_en_clinica:
+            raise serializers.ValidationError(
+                "Este tipo de trabajo es solo para atenciones externas."
+            )
         return tipo
 
     def validate(self, data):
@@ -445,6 +584,23 @@ class ListaEsperaSerializer(serializers.ModelSerializer):
         if sede and doctor and not doctor.sedes.filter(pk=sede.pk).exists():
             raise serializers.ValidationError(
                 {"doctor": "Este doctor no tiene asignada la sede seleccionada."}
+            )
+        tipo = data.get("tipo_trabajo", getattr(self.instance, "tipo_trabajo", None))
+        valida_especialidad = self.instance is None or bool(
+            {"doctor", "tipo_trabajo"} & set(data.keys())
+        )
+        if (
+            valida_especialidad
+            and doctor
+            and tipo
+            and not doctor_puede_realizar(doctor, [tipo])
+        ):
+            raise serializers.ValidationError(
+                {
+                    "doctor": (
+                        f"El doctor no tiene la especialidad requerida para «{tipo.nombre}»."
+                    )
+                }
             )
         estado = data.get(
             "estado", getattr(self.instance, "estado", ListaEspera.Estado.ESPERANDO)

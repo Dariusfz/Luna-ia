@@ -24,14 +24,28 @@ class UsuarioSerializer(serializers.ModelSerializer):
     apellidos = serializers.CharField(source="last_name")
     sedes = SedeResumenSerializer(many=True, read_only=True)
     es_admin = serializers.SerializerMethodField()
+    es_superusuario = serializers.SerializerMethodField()
 
     class Meta:
         model = Usuario
-        fields = ["id", "username", "email", "nombres", "apellidos", "rol", "sedes", "es_admin"]
+        fields = [
+            "id",
+            "username",
+            "email",
+            "nombres",
+            "apellidos",
+            "rol",
+            "sedes",
+            "es_admin",
+            "es_superusuario",
+        ]
         read_only_fields = fields
 
     def get_es_admin(self, obj) -> bool:
         return es_admin(obj)
+
+    def get_es_superusuario(self, obj) -> bool:
+        return bool(obj.is_superuser)
 
 
 class LoginSerializer(serializers.Serializer):

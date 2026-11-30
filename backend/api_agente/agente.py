@@ -14,10 +14,15 @@ from .seguridad import (
 )
 from sedes.models import Sede
 
-from . import llm
+from . import llm, notificaciones
 from .cifrado import descifrar
 from .contexto import bloque_ejemplos
-from .herramientas import DEFINICIONES, Herramientas
+from .herramientas import (
+    DEFINICIONES,
+    DEFINICIONES_ADMIN,
+    Herramientas,
+    HerramientasAdmin,
+)
 from .llamadas_textuales import llamadas_textuales, sin_marcas
 from .models import ConversacionWhatsApp, MensajeWhatsApp
 
@@ -53,7 +58,10 @@ Reglas:
 - Si el paciente nombra una sede que no está en la lista de sedes activas, dile que no tienes esa sede y muéstrale las que hay. Si el paciente usa el nombre completo o parte del nombre de una sede (por ejemplo "San Pedro" por "Sede San Pedro Sula", o "Kennedy" por "Sede Kennedy"), atiende esa sede: sí coincide con la lista. Solo si el nombre no coincide con ninguna sede activa, dile que no la tienes y muéstrale las que hay. Nunca elijas una sede distinta por tu cuenta.
 - Precios: si el paciente pregunta cuánto cuesta un tratamiento o qué tratamientos hay, llama consultar_tratamientos y responde con el nombre y el precio de referencia en lempiras (L), copiados de la herramienta. Si el tratamiento que pide no aparece en el resultado, NO inventes ni estimes un precio: dile que ese tratamiento no está disponible por ahora, llama solicitar_revision_administrador con el motivo y explícale que alguien de la clínica se comunicará con él.
 - Si el paciente no tiene preferencia de doctor ("cualquiera", "el que sea", "no importa"), no preguntes más: llama preparar_cita sin doctor_id y la herramienta asigna un doctor libre. Nunca le pidas al paciente un id.
-- Después de la sede, pregunta el día y la hora (el tratamiento ya se pregunta al inicio). Consulta la disponibilidad antes de proponer horarios.
+- Después de la sede, pregunta el día y la hora (el tratamiento ya se pregunta al inicio). Consulta la disponibilidad antes de proponer horarios, pasando el id del tipo de trabajo para ofrecer solo doctores con la especialidad adecuada. Solo se ofrecen doctores internos; los doctores por sesión los coordina la clínica.
+- Si consultar_disponibilidad devuelve requiere_solicitud=true, NO digas que no hay horarios ni inventes una hora: llama solicitar_disponibilidad_doctor_sesion con sede, tipo_trabajo_id y la fecha/hora que pidió el paciente. Explícale que estás confirmando la disponibilidad con la clínica y que le escribirás cuando te respondan. El paciente debe estar registrado antes de esta llamada.
+- Si preparar_cita devuelve solicitud_disponibilidad_creada=true, la clínica ya fue avisada. Dile al paciente exactamente que estás consultando los horarios con la clínica y que le escribirás cuando te confirmen; no vuelvas a llamar herramientas de cita.
+- Cuando la clínica ya envió los horarios, el paciente los verá en el historial. Si elige uno ("la primera", "el martes a las 10", "la opción 2"), llama seleccionar_horario_sesion con el número de la opción. No pidas ni inventes ids de doctores.
 - Para registrar a un paciente necesitas: nombres, apellidos, fecha de nacimiento y sede. Para mayores de 18 años el DNI también es obligatorio; si falta, pregunta "¿Cuál es su número de identidad?". La dirección es opcional: si no la da, se usa la de la sede. Aunque el número ya tenga un paciente, sí puedes registrar a otro familiar con preparar_paciente.
 - El paciente puede dar los datos en uno o varios mensajes. Guarda lo que te dé con preparar_paciente, revisa el campo "faltan" de la respuesta y pide solo lo que falte. Nunca vuelvas a preguntar un dato que ya tienes.
 - Convierte las fechas a AAAA-MM-DD antes de llamar la herramienta, aunque el paciente las diga con palabras o con barras. Solo usa la fecha que el paciente haya dicho.
@@ -65,6 +73,34 @@ Reglas:
 - Si una herramienta devuelve error, explícalo al paciente con palabras simples.
 
 Recuerda: trata siempre de usted y nunca inventes datos del paciente."""
+
+PROMPT_ADMIN = """Eres el asistente interno de LUNA-IA para el administrador de la clínica.
+Hoy es {hoy}. Respondes en español, breve y directo. Trata al administrador de usted.
+
+Tu tarea principal es ayudarle a registrar atenciones externas: visitas de los doctores
+a otras clínicas. No atiendes pacientes en este hilo.
+
+Herramientas:
+- listar_clinicas_externas: clínicas externas activas.
+- listar_doctores_admin: doctores activos.
+- consultar_tipos_trabajo_externos: trabajos que se pueden realizar fuera de la clínica.
+- listar_atenciones_externas: visitas ya registradas.
+- preparar_atencion_externa: prepara una visita para confirmación.
+- confirmar_accion / cancelar_accion: confirma o descarta lo preparado.
+
+Reglas:
+- Para registrar una visita necesitas: doctor, clínica externa, tipo de trabajo, fecha,
+  hora de inicio, hora de fin y cobro. Si falta un dato, pídelo.
+- Usa las herramientas para obtener los ids; nunca inventes ids, doctores, clínicas ni horarios.
+- Antes de crear, muestra el resumen y pregunta si confirma. Solo con una confirmación clara
+  ("sí", "confirmo", "correcto", "ok") llama confirmar_accion.
+- Si preparar_atencion_externa devuelve un error de horario, explica que el doctor ya tiene
+  una cita interna u otra atención externa y pide otro horario.
+- No inventes datos ni confirmes algo que no haya devuelto una herramienta.
+- No des diagnósticos ni consejos médicos.
+- Si el administrador solo saluda, responde y pregunta qué desea registrar o consultar.
+
+Recuerda: este número es de administración; no es un paciente."""
 
 # qwen3 a veces devuelve solo el cierre "</think>" (la apertura va en la plantilla),
 # así que se elimina todo lo que va hasta el cierre, y cualquier etiqueta suelta.
@@ -88,7 +124,14 @@ def prompt_del_sistema() -> str:
     return f"{base}\n\n{bloque_ejemplos()}"
 
 
+def prompt_del_sistema_admin() -> str:
+    return PROMPT_ADMIN.format(
+        hoy=timezone.localdate().isoformat(), sedes=_directorio_sedes()
+    )
+
+
 def _historial(conversacion: ConversacionWhatsApp) -> list[dict]:
+    es_admin = notificaciones.es_numero_admin(conversacion.telefono)
     mensajes = (
         MensajeWhatsApp.objects.filter(conversacion=conversacion)
         .exclude(rol=MensajeWhatsApp.Rol.SISTEMA)
@@ -96,7 +139,14 @@ def _historial(conversacion: ConversacionWhatsApp) -> list[dict]:
     )
     historial = []
     for mensaje in reversed(list(mensajes)):
-        rol = "user" if mensaje.rol == MensajeWhatsApp.Rol.PACIENTE else "assistant"
+        if es_admin:
+            rol = (
+                "user"
+                if mensaje.rol in (MensajeWhatsApp.Rol.PACIENTE, MensajeWhatsApp.Rol.HUMANO)
+                else "assistant"
+            )
+        else:
+            rol = "user" if mensaje.rol == MensajeWhatsApp.Rol.PACIENTE else "assistant"
         historial.append({"role": rol, "content": descifrar(mensaje.contenido_cifrado)})
     return historial
 
@@ -106,24 +156,41 @@ def _limpiar(texto: str) -> str:
     return _ETIQUETAS_PENSAMIENTO.sub("", sin_pensamiento).strip()
 
 
+def _organizacion(conversacion):
+    """Organización del hilo, para imputar el consumo de IA."""
+    return conversacion.sede.organizacion if conversacion.sede_id else None
+
+
 def responder(conversacion: ConversacionWhatsApp) -> str:
     """
     Genera la respuesta al último mensaje de la conversación. El mensaje del paciente
     ya debe estar guardado (el historial lo incluye).
     """
-    herramientas = Herramientas(conversacion)
+    organizacion = _organizacion(conversacion)
+    if organizacion is not None:
+        from suscripciones.services import obtener_suscripcion
+
+        if not obtener_suscripcion(organizacion).puede_usar("whatsapp"):
+            return (
+                "El servicio de citas por WhatsApp no está incluido en el plan "
+                "actual de la clínica. Comunícate directamente con recepción."
+            )
+    es_admin = notificaciones.es_numero_admin(conversacion.telefono)
+    herramientas = HerramientasAdmin(conversacion) if es_admin else Herramientas(conversacion)
+    definiciones = DEFINICIONES_ADMIN if es_admin else DEFINICIONES
     historial = _historial(conversacion)
     ultimo = historial[-1]["content"] if historial and historial[-1]["role"] == "user" else ""
 
-    # Respuestas fijas: estos mensajes ni siquiera llegan al modelo.
-    if detectar_emergencia(ultimo):
-        telefonos = [s.telefono for s in Sede.objects.filter(activa=True) if s.telefono]
-        return mensaje_emergencia(telefonos)
-    if es_consulta_medica(ultimo):
-        return RESPUESTA_MEDICA
-    if es_manipulacion(ultimo):
-        logger.warning("Posible manipulación en la conversación %s", conversacion.pk)
-        return RESPUESTA_MANIPULACION
+    # Respuestas fijas del flujo de pacientes. El admin usa herramientas internas.
+    if not es_admin:
+        if detectar_emergencia(ultimo):
+            telefonos = [s.telefono for s in Sede.objects.filter(activa=True) if s.telefono]
+            return mensaje_emergencia(telefonos)
+        if es_consulta_medica(ultimo):
+            return RESPUESTA_MEDICA
+        if es_manipulacion(ultimo):
+            logger.warning("Posible manipulación en la conversación %s", conversacion.pk)
+            return RESPUESTA_MANIPULACION
 
     # Si había una CITA pendiente y el paciente la rechaza explícitamente, se descarta.
     # (Un alta de paciente no se descarta, para no perder los datos ya recolectados;
@@ -131,7 +198,8 @@ def responder(conversacion: ConversacionWhatsApp) -> str:
     borrador = conversacion.borrador or {}
     if (
         conversacion.estado == ConversacionWhatsApp.Estado.ESPERANDO_CONFIRMACION
-        and borrador.get("tipo") in ("cita", "cancelar_cita", "modificar_cita")
+        and borrador.get("tipo")
+        in ("cita", "cancelar_cita", "modificar_cita", "atencion_externa")
         and es_negacion(ultimo)
     ):
         herramientas.cancelar_accion({})
@@ -140,7 +208,8 @@ def responder(conversacion: ConversacionWhatsApp) -> str:
     # que no dependa del modelo y no vuelva a preguntar por un "si" sin tilde.
     if (
         conversacion.estado == ConversacionWhatsApp.Estado.ESPERANDO_CONFIRMACION
-        and borrador.get("tipo") in ("cita", "paciente", "cancelar_cita", "modificar_cita")
+        and borrador.get("tipo")
+        in ("cita", "paciente", "cancelar_cita", "modificar_cita", "atencion_externa")
         and es_confirmacion_simple(ultimo)
     ):
         resultado = herramientas.ejecutar("confirmar_accion", {})
@@ -150,12 +219,18 @@ def responder(conversacion: ConversacionWhatsApp) -> str:
     # Textos donde SÍ pueden aparecer DNIs o correos: la conversación y las herramientas.
     permitidos = [m["content"] for m in historial]
 
-    mensajes = [{"role": "system", "content": prompt_del_sistema()}, *historial]
+    prompt = prompt_del_sistema_admin() if es_admin else prompt_del_sistema()
+    mensajes = [{"role": "system", "content": prompt}, *historial]
 
     for _ in range(MAX_ITERACIONES):
         try:
             mensaje = llm.chat(
-                mensajes, DEFINICIONES, session_id=f"ses_conv_{conversacion.pk}"
+                mensajes,
+                definiciones,
+                session_id=f"ses_conv_{conversacion.pk}",
+                organizacion=_organizacion(conversacion),
+                origen="agente",
+                referencia=f"conv:{conversacion.pk}",
             )
         except llm.LLMError:
             logger.exception("Fallo del LLM en la conversación %s", conversacion.pk)
@@ -164,12 +239,14 @@ def responder(conversacion: ConversacionWhatsApp) -> str:
         llamadas = mensaje.get("tool_calls") or llamadas_textuales(mensaje.get("content"))
         if not llamadas:
             texto = _limpiar(sin_marcas(mensaje.get("content", "")))
-            motivo = revisar_salida(texto, permitidos)
-            if motivo:
-                logger.warning(
-                    "Respuesta bloqueada (%s) en la conversación %s", motivo, conversacion.pk
-                )
-                return RESPUESTA_BLOQUEADA
+            if not es_admin:
+                motivo = revisar_salida(texto, permitidos)
+                if motivo:
+                    logger.warning(
+                        "Respuesta bloqueada (%s) en la conversación %s",
+                        motivo, conversacion.pk,
+                    )
+                    return RESPUESTA_BLOQUEADA
             return texto or RESPUESTA_FALLO
 
         mensajes.append({
@@ -206,13 +283,26 @@ def responder(conversacion: ConversacionWhatsApp) -> str:
     mensajes.append({
         "role": "system",
         "content": (
-            "No vuelvas a usar herramientas. Responde al paciente en texto breve: si hay una "
-            "cita o alta pendiente de confirmación, muestra su resumen y pregunta si confirma "
+            "No vuelvas a usar herramientas. Responde en texto breve: si hay una atención "
+            "externa pendiente de confirmación, muestra su resumen y pregunta si confirma "
             "(sí o no); si no, pide el dato que falta para avanzar."
+            if es_admin
+            else (
+                "No vuelvas a usar herramientas. Responde al paciente en texto breve: si hay "
+                "una cita o alta pendiente de confirmación, muestra su resumen y pregunta si "
+                "confirma (sí o no); si no, pide el dato que falta para avanzar."
+            )
         ),
     })
     try:
-        mensaje = llm.chat(mensajes, [], session_id=f"ses_conv_{conversacion.pk}")
+        mensaje = llm.chat(
+            mensajes,
+            [],
+            session_id=f"ses_conv_{conversacion.pk}",
+            organizacion=_organizacion(conversacion),
+            origen="agente",
+            referencia=f"conv:{conversacion.pk}",
+        )
         texto = _limpiar(sin_marcas(mensaje.get("content", "")))
         if texto and not revisar_salida(texto, permitidos):
             return texto
@@ -245,6 +335,14 @@ def _mensaje_confirmado(borrador: dict, resultado: dict) -> str:
         return (
             f"Listo, su cita{detalle} quedó agendada para el {resultado.get('fecha')} "
             f"a las {resultado.get('hora')}{lugar}. ¿Le ayudo con algo más?"
+        )
+    if tipo == "atencion_externa":
+        return (
+            f"Listo, registré la atención externa de "
+            f"{resultado.get('tipo_trabajo', '')} en "
+            f"{resultado.get('clinica', '')} para el {resultado.get('fecha')} "
+            f"de {resultado.get('hora_inicio')} a {resultado.get('hora_fin')}. "
+            "¿Desea registrar otra o consultar algo más?"
         )
     if tipo == "paciente":
         return "Listo, el registro quedó guardado. ¿Desea agendar la cita ahora?"

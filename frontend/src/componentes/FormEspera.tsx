@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Form, Input, Modal, Select, message } from 'antd'
+import { Checkbox, Form, Input, Modal, Select, message } from 'antd'
 import { useEffect, useState } from 'react'
 
 import { ApiError } from '../api/cliente'
@@ -9,7 +9,7 @@ import {
   type DatosEspera,
   type ListaEspera,
 } from '../api/listaEspera'
-import { listarDoctores, listarTiposTrabajo } from '../api/catalogos'
+import { doctoresParaTipos, listarDoctores, listarTiposTrabajo } from '../api/catalogos'
 import { listarPacientes, listarSedes } from '../api/recursos'
 import {
   ESTADOS_ESPERA,
@@ -46,22 +46,38 @@ export default function FormEspera({ abierto, espera, onCerrar }: Props) {
   const editando = espera !== null
   const [busqueda, setBusqueda] = useState('')
   const [nombres, setNombres] = useState<Record<number, string>>({})
+  const [incluirContratados, setIncluirContratados] = useState(false)
 
   const sedeElegida = Form.useWatch('sede', form)
+  const tipoElegido = Form.useWatch('tipo_trabajo', form)
+  const doctorElegido = Form.useWatch('doctor', form)
 
   const { data: sedes } = useQuery({
     queryKey: ['sedes', 'true'],
     queryFn: () => listarSedes('true'),
   })
   const { data: doctores } = useQuery({
-    queryKey: ['doctores-sede-espera', sedeElegida],
-    queryFn: () => listarDoctores(1, { sede: sedeElegida, activo: 'true' }),
+    queryKey: ['doctores-sede-espera', sedeElegida, incluirContratados],
+    queryFn: () =>
+      listarDoctores(1, {
+        sede: sedeElegida,
+        activo: 'true',
+        tipo: incluirContratados ? null : 'propio',
+      }),
     enabled: !!sedeElegida,
   })
   const { data: tipos } = useQuery({
     queryKey: ['tipos-trabajo', 'true'],
     queryFn: () => listarTiposTrabajo('true'),
   })
+  const tiposSeleccionados = (tipos?.results ?? []).filter(
+    (tipo) => tipo.id === tipoElegido,
+  )
+  const doctoresCompatibles = doctoresParaTipos(
+    doctores?.results ?? [],
+    tiposSeleccionados,
+  )
+  const claveCompatibles = doctoresCompatibles.map((doctor) => doctor.id).join(',')
   const { data: pacientes } = useQuery({
     queryKey: ['pacientes-buscar-espera', busqueda],
     queryFn: () => listarPacientes(1, { q: busqueda, activo: 'true' }),
@@ -73,6 +89,7 @@ export default function FormEspera({ abierto, espera, onCerrar }: Props) {
     setBusqueda('')
     if (espera) {
       setNombres({ [espera.paciente]: espera.paciente_nombre })
+      setIncluirContratados(!!espera.doctor)
       form.setFieldsValue({
         sede: espera.sede,
         paciente: espera.paciente,
@@ -85,6 +102,7 @@ export default function FormEspera({ abierto, espera, onCerrar }: Props) {
       })
     } else {
       setNombres({})
+      setIncluirContratados(false)
       form.resetFields()
       form.setFieldsValue({ prioridad: 2 })
     }
@@ -106,6 +124,14 @@ export default function FormEspera({ abierto, espera, onCerrar }: Props) {
     if (!sedeElegida) return
     if (!editando || sedeElegida !== espera?.sede) form.setFieldValue('doctor', undefined)
   }, [sedeElegida]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // El doctor preferido debe poder realizar el tipo de trabajo elegido.
+  useEffect(() => {
+    if (!doctorElegido || !doctores) return
+    if (!doctoresCompatibles.some((doctor) => doctor.id === doctorElegido)) {
+      form.setFieldValue('doctor', undefined)
+    }
+  }, [claveCompatibles, doctorElegido, doctores, doctoresCompatibles, form])
 
   const guardar = useMutation({
     mutationFn: (datos: DatosEspera) =>
@@ -179,22 +205,34 @@ export default function FormEspera({ abierto, espera, onCerrar }: Props) {
               }))}
             />
           </Form.Item>
-          <Form.Item name="doctor" label="Doctor preferido">
-            <Select
-              allowClear
-              placeholder={sedeElegida ? 'Sin preferencia' : 'Primero elige la sede'}
-              disabled={!sedeElegida}
-              options={doctores?.results.map((d) => ({
-                value: d.id,
-                label: `${d.nombres} ${d.apellidos}`,
-              }))}
-            />
-          </Form.Item>
           <Form.Item name="tipo_trabajo" label="Tipo de trabajo">
             <Select
               allowClear
               placeholder="Sin especificar"
               options={tipos?.results.map((t) => ({ value: t.id, label: t.nombre }))}
+            />
+          </Form.Item>
+          <Form.Item
+            name="doctor"
+            label="Doctor preferido"
+            extra={
+              <Checkbox
+                checked={incluirContratados}
+                onChange={(e) => setIncluirContratados(e.target.checked)}
+                disabled={!sedeElegida}
+              >
+                Mostrar doctores por sesión
+              </Checkbox>
+            }
+          >
+            <Select
+              allowClear
+              placeholder={sedeElegida ? 'Sin preferencia' : 'Primero elige la sede'}
+              disabled={!sedeElegida}
+              options={doctoresCompatibles.map((d) => ({
+                value: d.id,
+                label: `${d.nombres} ${d.apellidos}${d.tipo === 'contratado' ? ' (por sesión)' : ''}`,
+              }))}
             />
           </Form.Item>
           <Form.Item

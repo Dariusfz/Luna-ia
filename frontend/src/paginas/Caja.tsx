@@ -384,6 +384,7 @@ export default function Caja() {
         dataSource={resumen?.por_dia}
         loading={cargandoResumen}
         pagination={false}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: 'No hay movimientos en el rango seleccionado.' }}
       />
     </Space>

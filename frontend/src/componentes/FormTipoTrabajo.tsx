@@ -1,8 +1,14 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Form, Input, InputNumber, Modal, Switch, message } from 'antd'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Form, Input, InputNumber, Modal, Select, Switch, message } from 'antd'
 import { useEffect } from 'react'
 
-import { actualizarTipoTrabajo, crearTipoTrabajo, type DatosTipoTrabajo, type TipoTrabajo } from '../api/catalogos'
+import {
+  actualizarTipoTrabajo,
+  crearTipoTrabajo,
+  listarEspecialidades,
+  type DatosTipoTrabajo,
+  type TipoTrabajo,
+} from '../api/catalogos'
 import { ApiError } from '../api/cliente'
 import {
   MONTO_MAXIMO,
@@ -22,6 +28,11 @@ export default function FormTipoTrabajo({ abierto, tipo, onCerrar }: Props) {
   const cliente = useQueryClient()
   const editando = tipo !== null
 
+  const { data: especialidades } = useQuery({
+    queryKey: ['especialidades', 'true'],
+    queryFn: () => listarEspecialidades('true'),
+  })
+
   useEffect(() => {
     if (!abierto) return
     if (tipo) {
@@ -29,11 +40,18 @@ export default function FormTipoTrabajo({ abierto, tipo, onCerrar }: Props) {
         nombre: tipo.nombre,
         descripcion: tipo.descripcion,
         precio: Number(tipo.precio),
+        especialidades: tipo.especialidades,
+        ambito: tipo.ambito,
         activo: tipo.activo,
       })
     } else {
       form.resetFields()
-      form.setFieldsValue({ activo: true, precio: 0 })
+      form.setFieldsValue({
+        activo: true,
+        precio: 0,
+        especialidades: [],
+        ambito: 'interno',
+      })
     }
   }, [abierto, tipo, form])
 
@@ -75,6 +93,19 @@ export default function FormTipoTrabajo({ abierto, tipo, onCerrar }: Props) {
           <Input />
         </Form.Item>
         <Form.Item
+          name="ambito"
+          label="Ámbito del trabajo"
+          rules={[{ required: true, message: 'Elige dónde se ofrece' }]}
+        >
+          <Select
+            options={[
+              { value: 'interno', label: 'Solo en la clínica' },
+              { value: 'externo', label: 'Solo en clínicas externas' },
+              { value: 'ambos', label: 'En la clínica y en externas' },
+            ]}
+          />
+        </Form.Item>
+        <Form.Item
           name="precio"
           label="Precio (HNL)"
           rules={[
@@ -100,6 +131,25 @@ export default function FormTipoTrabajo({ abierto, tipo, onCerrar }: Props) {
               }
             }}
             style={{ width: '100%' }}
+          />
+        </Form.Item>
+        <Form.Item
+          name="especialidades"
+          label="Especialidades que pueden realizarlo"
+          extra="Solo se ofrecerán doctores con alguna de estas especialidades. Si lo dejas vacío, cualquier doctor puede realizarlo."
+        >
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder={
+              especialidades?.results.length
+                ? 'Elige una o más especialidades'
+                : 'No hay especialidades activas'
+            }
+            options={especialidades?.results.map((e) => ({
+              value: e.id,
+              label: e.nombre,
+            }))}
           />
         </Form.Item>
         <Form.Item name="descripcion" label="Descripción">

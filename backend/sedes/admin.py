@@ -5,7 +5,10 @@ from .models import Feriado, HorarioSede, LugarExterno, Organizacion, Sede
 
 @admin.register(Organizacion)
 class OrganizacionAdmin(admin.ModelAdmin):
-    list_display = ("nombre", "creada")
+    list_display = (
+        "nombre", "limite_tokens_llm_mensual", "consumo_llm_bloqueado", "creada",
+    )
+    list_filter = ("consumo_llm_bloqueado",)
 
 
 @admin.register(Sede)

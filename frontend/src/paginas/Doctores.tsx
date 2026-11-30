@@ -190,6 +190,7 @@ export default function Doctores() {
         columns={columnas}
         dataSource={data?.results}
         loading={isPending || isFetching}
+        scroll={{ x: 'max-content' }}
         pagination={{
           current: pagina,
           pageSize: 25,

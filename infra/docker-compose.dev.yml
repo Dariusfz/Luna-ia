@@ -92,8 +92,32 @@ services:
     volumes:
       - evolution_instances:/evolution/instances
 
+  # Solo para probar los recordatorios: n8n llama a Django en el host.
+  # El workflow está en infra/n8n/recordatorios-luna-ia.json.
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.49.8
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      TZ: "America/Tegucigalpa"
+      GENERIC_TIMEZONE: "America/Tegucigalpa"
+      N8N_HOST: "localhost"
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: "http"
+      N8N_SECURE_COOKIE: "false"
+      N8N_ENCRYPTION_KEY: "${N8N_ENCRYPTION_KEY:-clave-solo-para-desarrollo}"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_RUNNERS_ENABLED: "true"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+
 volumes:
   pg_data:
   minio_data:
   evolution_pg_data:
   evolution_instances:
+  n8n_data:

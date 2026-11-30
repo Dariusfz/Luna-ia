@@ -73,6 +73,34 @@ services:
       - caddy_config:/config
     restart: unless-stopped
 
+  # Automatización de recordatorios (plan §3). No atiende mensajes entrantes:
+  # solo dispara los endpoints de /api/agente/recordatorios/ a la hora fijada.
+  # La UI queda en 127.0.0.1:5678; para abrirla, usa un túnel SSH.
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.49.8
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      TZ: "America/Tegucigalpa"
+      GENERIC_TIMEZONE: "America/Tegucigalpa"
+      N8N_HOST: "localhost"
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: "http"
+      # Sin HTTPS local, la cookie segura impediría iniciar sesión por el túnel SSH.
+      N8N_SECURE_COOKIE: "false"
+      N8N_ENCRYPTION_KEY: "${N8N_ENCRYPTION_KEY:?Define N8N_ENCRYPTION_KEY en infra/.env}"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_RUNNERS_ENABLED: "true"
+      # No conservar ejecuciones más de 7 días (pueden contener datos de pacientes).
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+
   # Solo se inicia con: docker compose --profile tunnel up -d cloudflared
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -139,3 +167,4 @@ volumes:
   caddy_config:
   evolution_pg_data:
   evolution_instances:
+  n8n_data:
