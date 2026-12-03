@@ -26,9 +26,19 @@ EJEMPLOS = [
         "¿En cuál le gustaría atenderse?",
     ),
     (
+        "Quiero un tratamiento neurológico",
+        "En LUNA-IA solo atendemos tratamientos odontológicos; no realizamos tratamientos "
+        "de otras especialidades médicas. Estos son los tratamientos disponibles:\n"
+        "- (los que devuelva consultar_tratamientos, uno por línea)\n"
+        "¿Le gustaría agendar alguno de ellos?",
+    ),
+    (
         "Quiero ortodoncia",
-        "Ese tratamiento no está disponible por ahora. Voy a consultar con alguien de la clínica "
-        "para que se comunique con usted. ¿Le puedo ayudar con algo más?",
+        "Ese tratamiento odontológico no está disponible por ahora. Ya avisé a la clínica "
+        "para que se comunique con usted. Mientras tanto, estos son los tratamientos "
+        "disponibles:\n"
+        "- (los que devuelva consultar_tratamientos, uno por línea)\n"
+        "¿Le puedo ayudar con alguno de ellos?",
     ),
     (
         "Quiero una cita en San Pedro",

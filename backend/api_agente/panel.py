@@ -19,7 +19,12 @@ from django.db.models import Count, OuterRef, Q, Sum, Subquery
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.generics import ListAPIView, RetrieveDestroyAPIView, UpdateAPIView
+from rest_framework.generics import (
+    ListAPIView,
+    RetrieveDestroyAPIView,
+    RetrieveUpdateAPIView,
+    UpdateAPIView,
+)
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -30,8 +35,13 @@ from users.models import Usuario
 from users.permisos import es_admin, filtrar_por_sede
 
 from .cifrado import descifrar
-from .consumo import inicio_del_mes
-from .models import ConsumoLLM, ConversacionWhatsApp, MensajeWhatsApp
+from .consumo import limite_tokens_periodo, meses_del_periodo, periodo_consumo
+from .models import (
+    ConfiguracionAgente,
+    ConsumoLLM,
+    ConversacionWhatsApp,
+    MensajeWhatsApp,
+)
 
 TEXTO_NO_DESCIFRABLE = "[No se pudo descifrar el mensaje]"
 MAX_MENSAJES_DETALLE = 300
@@ -56,6 +66,15 @@ class PuedeEliminarConversacion(BasePermission):
     """Borrar un hilo y sus mensajes es destructivo: solo el administrador."""
 
     message = "Solo el administrador puede eliminar conversaciones."
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and es_admin(request.user))
+
+
+class PuedeControlarAgente(BasePermission):
+    """Encender o apagar el agente para toda la clínica: solo el administrador."""
+
+    message = "Solo el administrador puede encender o apagar el agente."
 
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_authenticated and es_admin(request.user))
@@ -234,6 +253,48 @@ class ConversacionPanelActualizarView(UpdateAPIView):
         return _conversaciones_visibles(self.request.user)
 
 
+class EstadoAgenteSerializer(serializers.ModelSerializer):
+    actualizado_por_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ConfiguracionAgente
+        fields = [
+            "activo",
+            "motivo",
+            "actualizado",
+            "actualizado_por",
+            "actualizado_por_nombre",
+        ]
+        read_only_fields = ["actualizado", "actualizado_por", "actualizado_por_nombre"]
+
+    def get_actualizado_por_nombre(self, obj):
+        usuario = obj.actualizado_por
+        if usuario is None:
+            return ""
+        return usuario.get_full_name() or usuario.username
+
+
+class EstadoAgenteView(RetrieveUpdateAPIView):
+    """
+    Interruptor global del agente. Lo ve admin y recepción; solo el admin lo
+    cambia. Apagarlo detiene las respuestas en todas las conversaciones.
+    """
+
+    http_method_names = ["get", "patch"]
+    serializer_class = EstadoAgenteSerializer
+
+    def get_permissions(self):
+        if self.request.method == "PATCH":
+            return [PuedeControlarAgente()]
+        return [PuedeGestionarAgente()]
+
+    def get_object(self):
+        return ConfiguracionAgente.obtener()
+
+    def perform_update(self, serializer):
+        serializer.save(actualizado_por=self.request.user)
+
+
 def _organizacion_de(usuario):
     sede = usuario.sedes.select_related("organizacion").first()
     return sede.organizacion if sede else Organizacion.objects.first()
@@ -241,15 +302,16 @@ def _organizacion_de(usuario):
 
 class ConsumoIAView(APIView):
     """
-    Salud del consumo mensual de IA. El límite es compartido por el agente de
-    WhatsApp y el asistente interno; se devuelve el desglose por origen.
+    Salud del consumo de IA del periodo de suscripción. El límite es compartido
+    por el agente de WhatsApp y el asistente interno; se devuelve el desglose por
+    origen.
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         organizacion = _organizacion_de(request.user)
-        inicio = inicio_del_mes()
+        inicio, fin = periodo_consumo(organizacion)
         consulta = ConsumoLLM.objects.filter(creado__gte=inicio)
         if organizacion is not None:
             consulta = consulta.filter(organizacion=organizacion)
@@ -276,7 +338,9 @@ class ConsumoIAView(APIView):
 
         tokens_usados = sum(item["tokens"] for item in por_origen.values())
         costo_estimado = sum(item["costo"] for item in por_origen.values())
-        limite = organizacion.limite_tokens_llm_mensual if organizacion else 0
+        limite = limite_tokens_periodo(organizacion) if organizacion else 0
+        limite_mensual = int(organizacion.limite_tokens_llm_mensual or 0) if organizacion else 0
+        meses = meses_del_periodo(organizacion) if organizacion else 1
         bloqueado = bool(organizacion and organizacion.consumo_llm_bloqueado)
         porcentaje = round(tokens_usados * 100 / limite, 1) if limite else 0.0
         if bloqueado or (limite and porcentaje >= 90):
@@ -292,8 +356,11 @@ class ConsumoIAView(APIView):
             {
                 "organizacion": organizacion.nombre if organizacion else None,
                 "periodo_inicio": inicio.isoformat(),
+                "periodo_fin": fin.isoformat() if fin else None,
                 "actualizado": timezone.now().isoformat(),
                 "limite_tokens": int(limite or 0),
+                "limite_tokens_mensual": limite_mensual,
+                "periodo_meses": meses,
                 "tokens_usados": tokens_usados,
                 "tokens_restantes": max(int(limite or 0) - tokens_usados, 0),
                 "porcentaje_usado": porcentaje,
@@ -383,6 +450,7 @@ class ResumenAgenteView(APIView):
 
         return Response(
             {
+                "agente_habilitado": ConfiguracionAgente.esta_activo(),
                 "conversaciones": {
                     "total": total,
                     "activas": activas,

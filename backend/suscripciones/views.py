@@ -11,6 +11,7 @@ from .models import FacturaSuscripcion, Plan, Suscripcion
 from .pasarelas.base import PasarelaError, WebhookInvalido
 from .serializers import (
     ActivacionManualSerializer,
+    CambioPlanSerializer,
     CheckoutSerializer,
     FacturaSuscripcionSerializer,
     PlanSerializer,
@@ -19,6 +20,7 @@ from .serializers import (
 from .services import (
     CambioDePlanRequerido,
     CheckoutEnCurso,
+    LimitesExcedidos,
     activar_manual,
     cambiar_plan,
     iniciar_checkout,
@@ -130,7 +132,7 @@ class PrevisualizarCambioView(APIView):
     permission_classes = [EsAdmin]
 
     def post(self, request):
-        datos = CheckoutSerializer(data=request.data)
+        datos = CambioPlanSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
         suscripcion = _suscripcion_actual(request)
         if suscripcion is None:
@@ -143,6 +145,18 @@ class PrevisualizarCambioView(APIView):
                 suscripcion.organizacion,
                 datos.validated_data["plan"],
                 datos.validated_data["ciclo"],
+                [s.id for s in datos.validated_data.get("sedes_conservar", [])],
+            )
+        except LimitesExcedidos as exc:
+            return Response(
+                {
+                    "detail": str(exc),
+                    "codigo": exc.codigo,
+                    "sedes": exc.sedes,
+                    "usuarios": exc.usuarios,
+                    "almacenamiento": exc.almacenamiento,
+                },
+                status=status.HTTP_409_CONFLICT,
             )
         except PasarelaError as exc:
             return Response(
@@ -157,7 +171,7 @@ class CambiarPlanView(APIView):
     permission_classes = [EsAdmin]
 
     def post(self, request):
-        datos = CheckoutSerializer(data=request.data)
+        datos = CambioPlanSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
         suscripcion = _suscripcion_actual(request)
         if suscripcion is None:
@@ -170,6 +184,18 @@ class CambiarPlanView(APIView):
                 suscripcion.organizacion,
                 datos.validated_data["plan"],
                 datos.validated_data["ciclo"],
+                [s.id for s in datos.validated_data.get("sedes_conservar", [])],
+            )
+        except LimitesExcedidos as exc:
+            return Response(
+                {
+                    "detail": str(exc),
+                    "codigo": exc.codigo,
+                    "sedes": exc.sedes,
+                    "usuarios": exc.usuarios,
+                    "almacenamiento": exc.almacenamiento,
+                },
+                status=status.HTTP_409_CONFLICT,
             )
         except PasarelaError as exc:
             return Response(

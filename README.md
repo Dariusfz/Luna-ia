@@ -262,6 +262,27 @@ Los límites se validan al crear sedes e invitaciones. El frontend oculta los
 módulos no incluidos, bloquea las rutas directas y desactiva los botones cuando
 se alcanzó el límite. Los módulos se editan en **Admin → Planes** con casillas.
 
+**Bajada de plan:** el sistema **no borra ni desactiva** sedes o usuarios
+automáticamente, para no perder datos clínicos. Si intentas bajar a un plan con
+menos sedes/usuarios de los que ya tienes, el cambio se rechaza con
+`409 limites_excedidos`. El frontend abre un modal con las sedes activas para que
+elijas exactamente cuántas conservar; al confirmar, las demás se **desactivan**
+(no se borran) y luego se aplica el cambio. Si el problema son usuarios, el modal
+avisa y enlaza a Personal; no deja continuar hasta ajustarlos. La página
+Suscripción muestra el uso actual (`2 / 1`) y un aviso con enlaces a
+Sedes/Personal.
+
+**Usuarios:** el contador incluye personal **activo** y **no superusuario**, más
+invitaciones pendientes (no aceptadas, no canceladas y vigentes). En una
+instalación de una sola organización también cuentan los usuarios activos sin
+sede asignada, porque igual acceden a esa clínica. No cuentan los superusuarios
+de soporte ni las cuentas inactivas.
+
+**Reactivar también cuenta:** si una sede o un usuario están inactivos, no se
+pueden volver a activar si el plan ya alcanzó su límite. La API responde `400`
+con un mensaje claro y el formulario de Sede desactiva el interruptor “Activa”
+cuando no hay cupo; en Personal, el botón “Activar” queda deshabilitado.
+
 > **Soporte:** los superusuarios (`is_superuser=True`) ven todos los módulos y no
 > tienen límites. Para probar el gating usá un usuario con rol `admin` que **no**
 > sea superusuario; la página Suscripción muestra un aviso cuando la sesión es de

@@ -33,6 +33,7 @@ class PlanAdmin(admin.ModelAdmin):
         "moneda",
         "limite_sedes",
         "limite_usuarios",
+        "limite_almacenamiento_gb",
         "activo",
         "orden",
     )
@@ -44,7 +45,14 @@ class PlanAdmin(admin.ModelAdmin):
         ("Precios", {"fields": ("precio_mensual", "precio_anual", "moneda")}),
         (
             "Límites",
-            {"fields": ("limite_sedes", "limite_usuarios", "limite_tokens_llm")},
+            {
+                "fields": (
+                    "limite_sedes",
+                    "limite_usuarios",
+                    "limite_tokens_llm",
+                    "limite_almacenamiento_gb",
+                )
+            },
         ),
         (
             "Módulos incluidos",

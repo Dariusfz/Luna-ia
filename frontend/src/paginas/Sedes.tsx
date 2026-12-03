@@ -92,7 +92,12 @@ export default function Sedes() {
           description="Desactiva una sede o cambia de plan para agregar otra."
         />
       )}
-      <FormSede abierto={abierto} sede={editando} onCerrar={() => setAbierto(false)} />
+      <FormSede
+        abierto={abierto}
+        sede={editando}
+        onCerrar={() => setAbierto(false)}
+        puedeActivar={puedeAgregar}
+      />
       <Table<Sede>
         rowKey="id"
         columns={columnas}

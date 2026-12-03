@@ -3,6 +3,7 @@ from pathlib import Path
 from rest_framework import serializers
 
 from pacientes.querysets import pacientes_visibles
+from suscripciones.acceso import validar_almacenamiento
 from users.permisos import puede_usar_sede
 
 from .models import EXTENSIONES_PERMITIDAS, Documento, validar_tamano
@@ -117,6 +118,18 @@ class DocumentoSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"historia": "La historia clínica corresponde a otra atención."}
                 )
+
+        archivo = datos.get("archivo")
+        if archivo is not None and sede is not None:
+            error = validar_almacenamiento(
+                sede.organizacion,
+                getattr(archivo, "size", 0),
+                self.context.get("request").user
+                if self.context.get("request")
+                else None,
+            )
+            if error:
+                raise serializers.ValidationError({"archivo": error})
         return datos
 
     def validate_paciente(self, paciente):

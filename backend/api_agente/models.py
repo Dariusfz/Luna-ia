@@ -55,6 +55,62 @@ class TokenServicio(models.Model):
         return f"Token de servicio: {self.nombre}"
 
 
+class ConfiguracionAgente(models.Model):
+    """
+    Interruptor global del agente de WhatsApp (una sola fila, pk=1).
+
+    `activo=False` detiene al agente en todas las conversaciones a la vez: los
+    mensajes del paciente se siguen guardando, pero no se llama al LLM ni se
+    envía ninguna respuesta automática. Sirve para atender un día a mano sin
+    gastar tokens. Es independiente de `ConversacionWhatsApp.agente_activo`,
+    que pausa un solo hilo.
+    """
+
+    PK = 1
+
+    activo = models.BooleanField(
+        default=True,
+        help_text="Desmárcalo para que el agente no responda a nadie (atención manual).",
+    )
+    motivo = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Opcional: por qué se apagó el agente (ej. atención manual del día).",
+    )
+    actualizado = models.DateTimeField(auto_now=True)
+    actualizado_por = models.ForeignKey(
+        "users.Usuario",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text="Usuario que encendió o apagó el agente por última vez.",
+    )
+
+    class Meta:
+        verbose_name = "configuración del agente"
+        verbose_name_plural = "configuración del agente"
+
+    def save(self, *args, **kwargs):
+        # Una única fila: cualquier guardado escribe sobre pk=1.
+        self.pk = self.PK
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def obtener(cls):
+        fila, _ = cls.objects.get_or_create(pk=cls.PK)
+        return fila
+
+    @classmethod
+    def esta_activo(cls) -> bool:
+        """Se consulta en cada webhook y tarea; sin fila el agente está activo."""
+        activo = cls.objects.filter(pk=cls.PK).values_list("activo", flat=True).first()
+        return True if activo is None else activo
+
+    def __str__(self):
+        return f"Agente WhatsApp: {'encendido' if self.activo else 'apagado'}"
+
+
 class ConversacionWhatsApp(models.Model):
     """Un hilo por número de WhatsApp. El paciente se identifica por el teléfono del remitente."""
 
@@ -90,6 +146,9 @@ class ConversacionWhatsApp(models.Model):
     )
     # Borrador de la acción pendiente de confirmar (cita, paciente). Lo controla Django, no el prompt.
     borrador = models.JSONField(default=dict, blank=True)
+    # Avisos de tratamientos odontológicos no disponibles ya enviados al admin.
+    # Clave normalizada -> fecha ISO, para no repetir el mismo aviso.
+    avisos_tratamiento = models.JSONField(default=dict, blank=True)
     creada = models.DateTimeField(auto_now_add=True)
     ultima_actividad = models.DateTimeField(auto_now=True, db_index=True)
 

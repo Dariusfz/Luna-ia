@@ -14,6 +14,10 @@ from rest_framework.test import APIClient
 from sedes.models import Organizacion, Sede
 from users.models import Usuario
 
+from documentos.models import Documento
+from pacientes.models import Paciente
+
+from .acceso import uso_usuarios
 from .management.commands.crear_catalogo_paddle import CATALOGO, Command
 from .models import EventoPasarela, FacturaSuscripcion, Plan, Suscripcion
 from .pasarelas.base import WebhookInvalido
@@ -38,17 +42,17 @@ class CatalogoPaddleTests(SimpleTestCase):
     """El catálogo de Paddle usa los mismos precios del plan comercial."""
 
     def test_precios_base_coinciden_con_los_planes(self):
-        self.assertEqual(CATALOGO["basico"]["mensual"], "4900")
-        self.assertEqual(CATALOGO["basico"]["anual"], "49000")
-        self.assertEqual(CATALOGO["profesional"]["mensual"], "9900")
-        self.assertEqual(CATALOGO["profesional"]["anual"], "99000")
-        self.assertEqual(CATALOGO["clinica"]["mensual"], "14900")
-        self.assertEqual(CATALOGO["clinica"]["anual"], "149000")
+        self.assertEqual(CATALOGO["basico"]["mensual"], "5900")
+        self.assertEqual(CATALOGO["basico"]["anual"], "59000")
+        self.assertEqual(CATALOGO["profesional"]["mensual"], "11900")
+        self.assertEqual(CATALOGO["profesional"]["anual"], "119000")
+        self.assertEqual(CATALOGO["clinica"]["mensual"], "21900")
+        self.assertEqual(CATALOGO["clinica"]["anual"], "219000")
 
     def test_payload_mensual_lleva_prueba_y_overrides(self):
         plan = Plan(codigo="basico", nombre="Básico", producto_externo_id="pro_x")
         payload = Command()._payload_precio(plan, CATALOGO["basico"], "mensual", 7)
-        self.assertEqual(payload["unit_price"], {"amount": "4900", "currency_code": "USD"})
+        self.assertEqual(payload["unit_price"], {"amount": "5900", "currency_code": "USD"})
         self.assertEqual(payload["billing_cycle"], {"interval": "month", "frequency": 1})
         self.assertEqual(
             payload["trial_period"],
@@ -58,9 +62,9 @@ class CatalogoPaddleTests(SimpleTestCase):
             override["country_codes"][0]: override["unit_price"]
             for override in payload["unit_price_overrides"]
         }
-        self.assertEqual(paises["GB"], {"amount": "3900", "currency_code": "GBP"})
-        self.assertEqual(paises["IE"], {"amount": "4500", "currency_code": "EUR"})
-        self.assertEqual(paises["AU"], {"amount": "7500", "currency_code": "AUD"})
+        self.assertEqual(paises["GB"], {"amount": "4700", "currency_code": "GBP"})
+        self.assertEqual(paises["IE"], {"amount": "5400", "currency_code": "EUR"})
+        self.assertEqual(paises["AU"], {"amount": "9000", "currency_code": "AUD"})
 
     def test_payload_anual_usa_ciclo_anual(self):
         plan = Plan(codigo="clinica", nombre="Clínica", producto_externo_id="pro_x")
@@ -68,10 +72,22 @@ class CatalogoPaddleTests(SimpleTestCase):
         self.assertEqual(
             payload["billing_cycle"], {"interval": "year", "frequency": 1}
         )
-        self.assertEqual(payload["unit_price"]["amount"], "149000")
+        self.assertEqual(payload["unit_price"]["amount"], "219000")
 
 
 class PlanesInicialesTests(TestCase):
+    def test_precios_por_plan(self):
+        """Precios comerciales definitivos (migración 0010)."""
+        esperado = {
+            "basico": ("59.00", "590.00"),
+            "profesional": ("119.00", "1190.00"),
+            "clinica": ("219.00", "2190.00"),
+        }
+        for codigo, (mensual, anual) in esperado.items():
+            plan = Plan.objects.get(codigo=codigo)
+            self.assertEqual(str(plan.precio_mensual), mensual)
+            self.assertEqual(str(plan.precio_anual), anual)
+
     def test_limites_de_tokens_por_plan(self):
         self.assertEqual(
             Plan.objects.get(codigo="basico").limite_tokens_llm, 2_000_000
@@ -403,6 +419,119 @@ class CambioPlanTests(BaseSuscripcionTests):
         self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("ya es el plan", respuesta.data["detail"])
 
+    def test_bajada_bloqueada_si_hay_mas_sedes_que_el_plan_nuevo(self):
+        extra = Sede.objects.create(
+            organizacion=self.org, nombre="Sede extra para bajar de plan"
+        )
+        with patch("suscripciones.services.obtener_pasarela") as fabrica:
+            respuesta = self.cliente.post(
+                "/api/suscripciones/cambio/preview/",
+                {"plan": self.plan_nuevo.id, "ciclo": "mensual"},
+                format="json",
+            )
+        self.assertEqual(respuesta.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(respuesta.data["codigo"], "limites_excedidos")
+        self.assertIn("1 sede", respuesta.data["detail"])
+        fabrica.assert_not_called()
+
+        extra.activa = False
+        extra.save(update_fields=["activa"])
+        with patch("suscripciones.services.obtener_pasarela") as fabrica:
+            fabrica.return_value = PasarelaFalsa()
+            respuesta = self.cliente.post(
+                "/api/suscripciones/cambio/preview/",
+                {"plan": self.plan_nuevo.id, "ciclo": "mensual"},
+                format="json",
+            )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+
+    def test_bajada_bloqueada_si_el_almacenamiento_supera_el_plan_nuevo(self):
+        self.plan.limite_almacenamiento_gb = 10
+        self.plan.save(update_fields=["limite_almacenamiento_gb"])
+        self.plan_nuevo.limite_almacenamiento_gb = 1
+        self.plan_nuevo.save(update_fields=["limite_almacenamiento_gb"])
+        paciente = Paciente.objects.create(
+            nombres="Ana",
+            apellidos="Prueba",
+            direccion="Centro",
+            sede_origen=self.sede,
+        )
+        Documento.objects.create(
+            paciente=paciente,
+            sede=self.sede,
+            archivo="documentos/1/archivo.jpg",
+            titulo="Radiografía",
+            tamano_bytes=2 * 1024**3,
+        )
+
+        with patch("suscripciones.services.obtener_pasarela") as fabrica:
+            respuesta = self.cliente.post(
+                "/api/suscripciones/cambio/preview/",
+                {"plan": self.plan_nuevo.id, "ciclo": "mensual"},
+                format="json",
+            )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(respuesta.data["codigo"], "limites_excedidos")
+        self.assertEqual(respuesta.data["almacenamiento"]["limite_gb"], 1)
+        self.assertEqual(
+            respuesta.data["almacenamiento"]["uso_bytes"], 2 * 1024**3
+        )
+        self.assertIn("2.00 GB", respuesta.data["detail"])
+        fabrica.assert_not_called()
+
+    def test_elige_sede_a_conservar_y_desactiva_la_otra(self):
+        extra = Sede.objects.create(
+            organizacion=self.org, nombre="Sede a desactivar"
+        )
+        with patch("suscripciones.services.obtener_pasarela") as fabrica:
+            fabrica.return_value = PasarelaFalsa()
+            vista = self.cliente.post(
+                "/api/suscripciones/cambio/preview/",
+                {
+                    "plan": self.plan_nuevo.id,
+                    "ciclo": "mensual",
+                    "sedes_conservar": [self.sede.id],
+                },
+                format="json",
+            )
+        self.assertEqual(vista.status_code, status.HTTP_200_OK)
+        extra.refresh_from_db()
+        self.assertTrue(extra.activa)  # el preview no desactiva nada
+
+        with patch("suscripciones.services.obtener_pasarela") as fabrica:
+            fabrica.return_value = PasarelaFalsa()
+            respuesta = self.cliente.post(
+                "/api/suscripciones/cambio/",
+                {
+                    "plan": self.plan_nuevo.id,
+                    "ciclo": "mensual",
+                    "sedes_conservar": [self.sede.id],
+                },
+                format="json",
+            )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        extra.refresh_from_db()
+        self.sede.refresh_from_db()
+        self.assertFalse(extra.activa)
+        self.assertTrue(self.sede.activa)
+
+    def test_no_permite_conservar_cantidad_incorrecta(self):
+        extra = Sede.objects.create(organizacion=self.org, nombre="Sede extra 2")
+        with patch("suscripciones.services.obtener_pasarela") as fabrica:
+            fabrica.return_value = PasarelaFalsa()
+            respuesta = self.cliente.post(
+                "/api/suscripciones/cambio/preview/",
+                {
+                    "plan": self.plan_nuevo.id,
+                    "ciclo": "mensual",
+                    "sedes_conservar": [self.sede.id, extra.id],
+                },
+                format="json",
+            )
+        self.assertEqual(respuesta.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn("exactamente 1", respuesta.data["detail"])
+
     def test_credito_devuelve_saldos(self):
         with patch("suscripciones.views.saldo_credito") as saldo:
             saldo.return_value = PasarelaFalsa().saldo_credito(suscripcion=None)
@@ -638,6 +767,42 @@ class ModulosPlanTests(TestCase):
         self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("1 sede", respuesta.json()["detail"])
 
+    def test_no_permite_reactivar_sede_si_el_plan_esta_lleno(self):
+        inactiva = Sede.objects.create(
+            organizacion=self.org, nombre="Sede inactiva", activa=False
+        )
+        respuesta = self.cliente.patch(
+            f"/api/sedes/{inactiva.id}/", {"activa": True}, format="json"
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("1 sede", respuesta.json()["detail"])
+        inactiva.refresh_from_db()
+        self.assertFalse(inactiva.activa)
+
+        self.sede.activa = False
+        self.sede.save(update_fields=["activa"])
+        respuesta = self.cliente.patch(
+            f"/api/sedes/{inactiva.id}/", {"activa": True}, format="json"
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        inactiva.refresh_from_db()
+        self.assertTrue(inactiva.activa)
+
+    def test_no_permite_reactivar_usuario_si_el_plan_esta_lleno(self):
+        inactivo = Usuario.objects.create_user(
+            "inactivo_mod", password="x-Clave-2026!", rol="recepcionista"
+        )
+        inactivo.is_active = False
+        inactivo.save(update_fields=["is_active"])
+        inactivo.sedes.set([self.sede])
+        respuesta = self.cliente.patch(
+            f"/api/usuarios/{inactivo.id}/", {"is_active": True}, format="json"
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("1 usuario", respuesta.json()["detail"])
+        inactivo.refresh_from_db()
+        self.assertFalse(inactivo.is_active)
+
     def test_limite_de_usuarios_al_invitar(self):
         respuesta = self.cliente.post(
             "/api/invitaciones/",
@@ -658,6 +823,13 @@ class ModulosPlanTests(TestCase):
         self.assertEqual(respuesta.data["limites"]["sedes"], 1)
         self.assertEqual(respuesta.data["uso"]["sedes"], 1)
         self.assertFalse(respuesta.data["puede_agregar_sede"])
+
+    def test_usuario_activo_sin_sede_cuenta_en_organizacion_unica(self):
+        self.assertEqual(uso_usuarios(self.org), 1)
+        Usuario.objects.create_user(
+            "sin_sede", password="x-Clave-2026!", rol="admin"
+        )
+        self.assertEqual(uso_usuarios(self.org), 2)
 
     def test_suscripcion_vencida_bloquea_escritura(self):
         self.suscripcion.estado = Suscripcion.Estado.VENCIDA

@@ -1,20 +1,27 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Sum
 
-from api_agente.consumo import inicio_del_mes, tokens_usados_mes
+from api_agente.consumo import (
+    limite_tokens_periodo,
+    periodo_consumo,
+    tokens_usados_periodo,
+)
 from api_agente.models import ConsumoLLM
 from sedes.models import Organizacion
 
 
 class Command(BaseCommand):
     help = (
-        "Muestra el consumo de tokens de IA del mes por organización. "
-        "También permite fijar el límite mensual o bloquear/desbloquear el servicio."
+        "Muestra el consumo de tokens de IA del periodo de suscripción por "
+        "organización. También permite fijar el límite del periodo o "
+        "bloquear/desbloquear el servicio."
     )
 
     def add_arguments(self, parser):
         parser.add_argument("--organizacion", type=int, help="Id de la organización")
-        parser.add_argument("--limite", type=int, help="Tokens incluidos por mes (0 = sin límite)")
+        parser.add_argument(
+            "--limite", type=int, help="Tokens incluidos por periodo (0 = sin límite)"
+        )
         parser.add_argument("--bloquear", action="store_true", help="Bloquea nuevas llamadas al LLM")
         parser.add_argument("--desbloquear", action="store_true", help="Vuelve a permitir llamadas")
 
@@ -43,17 +50,21 @@ class Command(BaseCommand):
             if cambios:
                 organizacion.save(update_fields=cambios)
 
-            usado = tokens_usados_mes(organizacion)
-            limite = organizacion.limite_tokens_llm_mensual or 0
+            usado = tokens_usados_periodo(organizacion)
+            inicio, fin = periodo_consumo(organizacion)
+            limite = limite_tokens_periodo(organizacion)
             costo = (
                 ConsumoLLM.objects.filter(
-                    organizacion=organizacion, creado__gte=inicio_del_mes()
+                    organizacion=organizacion, creado__gte=inicio
                 ).aggregate(total=Sum("costo_estimado"))["total"]
                 or 0
             )
             estado = "bloqueado" if organizacion.consumo_llm_bloqueado else "activo"
+            periodo = inicio.date().isoformat() + (
+                f" → {fin.isoformat()}" if fin else ""
+            )
             self.stdout.write(
                 f"{organizacion.nombre}: {usado} tokens usados"
                 + (f" de {limite}" if limite else " (sin límite)")
-                + f", costo estimado {costo}, estado {estado}"
+                + f", costo estimado {costo}, estado {estado}, periodo {periodo}"
             )

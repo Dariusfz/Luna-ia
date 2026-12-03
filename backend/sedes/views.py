@@ -6,7 +6,7 @@ from rest_framework.response import Response
 
 from users.permisos import LecturaTodosEscrituraAdmin, es_admin, filtrar_por_sede
 
-from suscripciones.acceso import validar_limite_sede
+from suscripciones.acceso import validar_activar_sede, validar_limite_sede
 from suscripciones.services import organizacion_de
 
 from .horarios import copiar_horarios
@@ -43,8 +43,18 @@ class SedeViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         organizacion = organizacion_de(self.request.user)
-        if organizacion is not None:
+        if organizacion is not None and serializer.validated_data.get("activa", True):
             error = validar_limite_sede(organizacion, self.request.user)
+            if error:
+                raise ValidationError({"detail": error})
+        serializer.save()
+
+    def perform_update(self, serializer):
+        organizacion = organizacion_de(self.request.user)
+        if organizacion is not None and serializer.validated_data.get("activa"):
+            error = validar_activar_sede(
+                organizacion, serializer.instance, self.request.user
+            )
             if error:
                 raise ValidationError({"detail": error})
         serializer.save()

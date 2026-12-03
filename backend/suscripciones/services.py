@@ -34,6 +34,18 @@ class SuscripcionDuplicada(Exception):
     """Llegó un evento de una suscripción distinta a la trackeada."""
 
 
+class LimitesExcedidos(PasarelaError):
+    """El plan destino permite menos sedes/usuarios/espacio de los que ya existen."""
+
+    codigo = "limites_excedidos"
+
+    def __init__(self, mensaje, *, sedes=None, usuarios=None, almacenamiento=None):
+        super().__init__(mensaje)
+        self.sedes = sedes
+        self.usuarios = usuarios
+        self.almacenamiento = almacenamiento
+
+
 def organizacion_de(usuario) -> Organizacion | None:
     """Organización del usuario: la de su primera sede o, si no tiene, la única."""
     if usuario and usuario.is_authenticated:
@@ -114,7 +126,9 @@ def iniciar_checkout(
     }
 
 
-def _validar_cambio(suscripcion: Suscripcion, plan: Plan, ciclo: str):
+def _validar_cambio(
+    suscripcion: Suscripcion, plan: Plan, ciclo: str, sedes_conservar=None
+):
     if not plan.activo:
         raise PasarelaError("El plan seleccionado no está disponible.")
     if ciclo not in Plan.Ciclo.values:
@@ -134,23 +148,123 @@ def _validar_cambio(suscripcion: Suscripcion, plan: Plan, ciclo: str):
         )
     if suscripcion.price_externo_id == precio:
         raise PasarelaError("Ese ya es el plan y ciclo actual.")
+    _validar_limites_del_plan(suscripcion, plan, sedes_conservar)
+
+
+def _validar_limites_del_plan(
+    suscripcion: Suscripcion, plan: Plan, sedes_conservar=None
+):
+    """Solo al bajar de plan: no se puede dejar más sedes/usuarios/almacenamiento."""
+    from .acceso import uso_almacenamiento, uso_sedes, uso_usuarios
+
+    actual = suscripcion.plan
+    organizacion = suscripcion.organizacion
+    errores = []
+    datos_sedes = None
+    datos_usuarios = None
+    datos_almacenamiento = None
+
+    def es_bajada(nuevo, vigente):
+        if not nuevo:
+            return False
+        if actual is None:
+            return True
+        return vigente == 0 or nuevo < vigente
+
+    if es_bajada(plan.limite_sedes, actual.limite_sedes if actual else 0):
+        usadas = uso_sedes(organizacion)
+        if usadas > plan.limite_sedes:
+            opciones = list(
+                organizacion.sedes.filter(activa=True)
+                .order_by("nombre")
+                .values("id", "nombre")
+            )
+            seleccion = [int(valor) for valor in (sedes_conservar or [])]
+            datos_sedes = {
+                "limite": plan.limite_sedes,
+                "uso": usadas,
+                "opciones": opciones,
+                "seleccionadas": seleccion,
+            }
+            if sedes_conservar is None:
+                errores.append(
+                    f"el plan {plan.nombre} permite {plan.limite_sedes} sede(s) "
+                    f"activa(s) y tienes {usadas}"
+                )
+            elif len(set(seleccion)) != plan.limite_sedes:
+                errores.append(
+                    f"debes elegir exactamente {plan.limite_sedes} sede(s) para conservar"
+                )
+            else:
+                validas = set(
+                    organizacion.sedes.filter(
+                        activa=True, id__in=seleccion
+                    ).values_list("id", flat=True)
+                )
+                if validas != set(seleccion):
+                    errores.append(
+                        "alguna de las sedes seleccionadas no está activa o no "
+                        "pertenece a la organización"
+                    )
+
+    if es_bajada(plan.limite_usuarios, actual.limite_usuarios if actual else 0):
+        usados = uso_usuarios(organizacion)
+        if usados > plan.limite_usuarios:
+            datos_usuarios = {
+                "limite": plan.limite_usuarios,
+                "uso": usados,
+            }
+            errores.append(
+                f"el plan {plan.nombre} permite {plan.limite_usuarios} usuario(s) "
+                f"y tienes {usados} entre personal e invitaciones"
+            )
+
+    limite_actual_gb = actual.limite_almacenamiento_gb if actual else 0
+    limite_nuevo_gb = plan.limite_almacenamiento_gb or 0
+    es_bajada_almacenamiento = bool(limite_nuevo_gb) and (
+        actual is None
+        or limite_actual_gb == 0
+        or limite_nuevo_gb < limite_actual_gb
+    )
+    if es_bajada_almacenamiento:
+        usado_bytes = uso_almacenamiento(organizacion)
+        limite_bytes = limite_nuevo_gb * 1024**3
+        if usado_bytes > limite_bytes:
+            datos_almacenamiento = {
+                "limite_gb": limite_nuevo_gb,
+                "uso_bytes": usado_bytes,
+            }
+            errores.append(
+                f"el plan {plan.nombre} incluye {limite_nuevo_gb} GB de "
+                f"almacenamiento y tienes {usado_bytes / 1024**3:.2f} GB en documentos"
+            )
+
+    if errores:
+        raise LimitesExcedidos(
+            "Antes de cambiar de plan debes ajustar los excedentes: "
+            + "; ".join(errores)
+            + ".",
+            sedes=datos_sedes,
+            usuarios=datos_usuarios,
+            almacenamiento=datos_almacenamiento,
+        )
 
 
 def previsualizar_cambio(
-    organizacion: Organizacion, plan: Plan, ciclo: str
+    organizacion: Organizacion, plan: Plan, ciclo: str, sedes_conservar=None
 ) -> dict:
     suscripcion = obtener_suscripcion(organizacion)
-    _validar_cambio(suscripcion, plan, ciclo)
+    _validar_cambio(suscripcion, plan, ciclo, sedes_conservar)
     return obtener_pasarela().previsualizar_cambio(
         suscripcion=suscripcion, plan=plan, ciclo=ciclo
     )
 
 
 def cambiar_plan(
-    organizacion: Organizacion, plan: Plan, ciclo: str
+    organizacion: Organizacion, plan: Plan, ciclo: str, sedes_conservar=None
 ) -> Suscripcion:
     suscripcion = obtener_suscripcion(organizacion)
-    _validar_cambio(suscripcion, plan, ciclo)
+    _validar_cambio(suscripcion, plan, ciclo, sedes_conservar)
     resultado = obtener_pasarela().cambiar_plan(
         suscripcion=suscripcion, plan=plan, ciclo=ciclo
     )
@@ -171,6 +285,13 @@ def cambiar_plan(
         suscripcion.checkout_pendiente_id = ""
         suscripcion.checkout_pendiente_en = None
         suscripcion.save()
+
+        # Si se eligieron sedes a conservar y aún sobran activas, se desactivan
+        # (nunca se borran) para respetar el límite del plan nuevo.
+        if sedes_conservar and plan.limite_sedes:
+            activas = organizacion.sedes.filter(activa=True)
+            if activas.count() > plan.limite_sedes:
+                activas.exclude(id__in=sedes_conservar).update(activa=False)
     return suscripcion
 
 

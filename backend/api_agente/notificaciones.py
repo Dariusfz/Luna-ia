@@ -154,13 +154,13 @@ def notificar_cita_modificada(cita, cambios: str = "") -> None:
 
 
 def notificar_tratamiento_no_disponible(conversacion, motivo: str) -> None:
-    """Avisa al administrador que un paciente pidió un tratamiento fuera del catálogo."""
+    """Avisa al administrador que un paciente pidió un tratamiento odontológico fuera del catálogo."""
     paciente = conversacion.paciente
     nombre = (
         f"{paciente.nombres} {paciente.apellidos}" if paciente else "Paciente sin registrar"
     )
     texto = (
-        "Tratamiento no disponible en el catálogo\n"
+        "Tratamiento odontológico no disponible en el catálogo\n"
         f"Paciente: {nombre}\n"
         f"Teléfono: {conversacion.telefono}\n"
         f"Tratamiento solicitado: {motivo or '(no especificado)'}\n"

@@ -1,11 +1,14 @@
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
 import httpx
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from sedes.models import Organizacion, Sede
+from suscripciones.models import Suscripcion
 from users.models import Usuario
 
 from . import consumo, llm
@@ -48,6 +51,75 @@ class ConsumoLLMTests(TestCase):
         )
         with self.assertRaises(consumo.LimiteConsumoLLM):
             consumo.verificar_limite(self.organizacion)
+
+    def _periodo_que_cruza_el_mes(self):
+        """Periodo pagado que empezó antes del día 1 y sigue vigente."""
+        inicio_mes = timezone.localtime().replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        inicio_periodo = (inicio_mes - timedelta(days=1)).date()
+        suscripcion = Suscripcion.objects.get(organizacion=self.organizacion)
+        suscripcion.estado = Suscripcion.Estado.ACTIVA
+        suscripcion.periodo_inicio = inicio_periodo
+        suscripcion.periodo_fin = inicio_periodo + timedelta(days=30)
+        suscripcion.save(
+            update_fields=["estado", "periodo_inicio", "periodo_fin"]
+        )
+        return inicio_mes, suscripcion
+
+    def test_el_consumo_no_se_reinicia_al_cambiar_de_mes(self):
+        inicio_mes, suscripcion = self._periodo_que_cruza_el_mes()
+        registro = ConsumoLLM.objects.create(
+            organizacion=self.organizacion,
+            tokens_total=700,
+        )
+        # Consumo del mes anterior, pero dentro del periodo pagado.
+        ConsumoLLM.objects.filter(pk=registro.pk).update(
+            creado=inicio_mes - timedelta(hours=12)
+        )
+
+        inicio, fin = consumo.periodo_consumo(self.organizacion)
+        self.assertEqual(inicio.date(), suscripcion.periodo_inicio)
+        self.assertEqual(fin, suscripcion.periodo_fin)
+        self.assertEqual(consumo.tokens_usados_periodo(self.organizacion), 700)
+
+    def test_al_renovar_la_suscripcion_se_inicia_un_periodo_nuevo(self):
+        inicio_mes, suscripcion = self._periodo_que_cruza_el_mes()
+        registro = ConsumoLLM.objects.create(
+            organizacion=self.organizacion,
+            tokens_total=700,
+        )
+        ConsumoLLM.objects.filter(pk=registro.pk).update(
+            creado=inicio_mes - timedelta(hours=12)
+        )
+
+        suscripcion.periodo_inicio = timezone.localdate()
+        suscripcion.periodo_fin = timezone.localdate() + timedelta(days=30)
+        suscripcion.save(update_fields=["periodo_inicio", "periodo_fin"])
+
+        self.assertEqual(consumo.tokens_usados_periodo(self.organizacion), 0)
+
+    def test_el_limite_de_un_periodo_anual_escala_los_meses(self):
+        self.organizacion.limite_tokens_llm_mensual = 1000
+        self.organizacion.save(update_fields=["limite_tokens_llm_mensual"])
+        suscripcion = Suscripcion.objects.get(organizacion=self.organizacion)
+        suscripcion.periodo_inicio = timezone.localdate() - timedelta(days=365)
+        suscripcion.periodo_fin = timezone.localdate()
+        suscripcion.save(update_fields=["periodo_inicio", "periodo_fin"])
+
+        self.assertEqual(consumo.meses_del_periodo(self.organizacion), 12)
+        self.assertEqual(consumo.limite_tokens_periodo(self.organizacion), 12000)
+
+    def test_el_limite_de_un_periodo_mensual_no_se_escala(self):
+        self.organizacion.limite_tokens_llm_mensual = 1000
+        self.organizacion.save(update_fields=["limite_tokens_llm_mensual"])
+        suscripcion = Suscripcion.objects.get(organizacion=self.organizacion)
+        suscripcion.periodo_inicio = timezone.localdate() - timedelta(days=30)
+        suscripcion.periodo_fin = timezone.localdate()
+        suscripcion.save(update_fields=["periodo_inicio", "periodo_fin"])
+
+        self.assertEqual(consumo.meses_del_periodo(self.organizacion), 1)
+        self.assertEqual(consumo.limite_tokens_periodo(self.organizacion), 1000)
 
     def test_bloqueo_manual(self):
         self.organizacion.consumo_llm_bloqueado = True
@@ -149,6 +221,36 @@ class ConsumoIAViewTests(TestCase):
         datos = self.api.get("/api/agente/panel/consumo-ia/").json()
         self.assertTrue(datos["bloqueado"])
         self.assertEqual(datos["estado"], "rojo")
+
+    def test_expone_el_periodo_de_la_suscripcion_no_el_mes_calendario(self):
+        inicio_mes = timezone.localtime().replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        inicio_periodo = (inicio_mes - timedelta(days=1)).date()
+        fin_periodo = inicio_periodo + timedelta(days=30)
+        suscripcion = Suscripcion.objects.get(organizacion=self.organizacion)
+        suscripcion.estado = Suscripcion.Estado.ACTIVA
+        suscripcion.periodo_inicio = inicio_periodo
+        suscripcion.periodo_fin = fin_periodo
+        suscripcion.save(
+            update_fields=["estado", "periodo_inicio", "periodo_fin"]
+        )
+
+        datos = self.api.get("/api/agente/panel/consumo-ia/").json()
+
+        self.assertTrue(datos["periodo_inicio"].startswith(inicio_periodo.isoformat()))
+        self.assertEqual(datos["periodo_fin"], fin_periodo.isoformat())
+        # Los 800 tokens siguen contando aunque el periodo empezó el mes pasado.
+        self.assertEqual(datos["tokens_usados"], 800)
+
+    def test_sin_suscripcion_usa_el_mes_calendario(self):
+        self.organizacion.suscripcion.delete()
+        datos = self.api.get("/api/agente/panel/consumo-ia/").json()
+        inicio_mes = timezone.localtime().replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        self.assertTrue(datos["periodo_inicio"].startswith(inicio_mes.date().isoformat()))
+        self.assertIsNone(datos["periodo_fin"])
 
     def test_requiere_sesion(self):
         respuesta = APIClient().get("/api/agente/panel/consumo-ia/")

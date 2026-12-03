@@ -1,6 +1,8 @@
 from django.utils import timezone
 from rest_framework import serializers
 
+from sedes.models import Sede
+
 from .models import FacturaSuscripcion, Plan, Suscripcion
 from .modulos import detalle_modulos
 
@@ -24,6 +26,7 @@ class PlanSerializer(serializers.ModelSerializer):
             "limite_sedes",
             "limite_usuarios",
             "limite_tokens_llm",
+            "limite_almacenamiento_gb",
             "caracteristicas",
             "modulos",
             "modulos_detalle",
@@ -102,6 +105,15 @@ class CheckoutSerializer(serializers.Serializer):
         if plan.precio_mensual <= 0 and plan.precio_anual <= 0:
             raise serializers.ValidationError("El plan no tiene precio configurado.")
         return plan
+
+
+class CambioPlanSerializer(CheckoutSerializer):
+    sedes_conservar = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=Sede.objects.filter(activa=True),
+        required=False,
+        help_text="Sedes que se mantienen activas al bajar de plan.",
+    )
 
 
 class ActivacionManualSerializer(serializers.Serializer):

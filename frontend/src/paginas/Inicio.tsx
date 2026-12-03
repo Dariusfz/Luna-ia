@@ -10,7 +10,7 @@ import {
   WalletOutlined,
 } from '@ant-design/icons'
 import { useQuery } from '@tanstack/react-query'
-import { Button, Card, Col, Row, Space, Statistic, Table, Tag, Typography } from 'antd'
+import { Button, Card, Col, Progress, Row, Space, Statistic, Table, Tag, Typography } from 'antd'
 import type { TableProps } from 'antd'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -20,6 +20,7 @@ import { obtenerUsuarioActual } from '../api/auth'
 import { listarListaEspera } from '../api/listaEspera'
 import { obtenerResumenCaja } from '../api/pagos'
 import { listarPacientes, listarSedes } from '../api/recursos'
+import { obtenerAcceso } from '../api/suscripciones'
 import ConsumoIA from '../componentes/ConsumoIA'
 import { COLOR_ESTADO, ETIQUETA_ESTADO, type EstadoAtencion } from '../constantes/atenciones'
 
@@ -47,6 +48,11 @@ const formatoHora = (hora: string) => hora.slice(0, 5)
 const formatoLempiras = (valor: string) =>
   `L ${Number(valor).toLocaleString('es-HN', { minimumFractionDigits: 2 })}`
 
+const formatoGB = (bytes: number) =>
+  `${(bytes / 1024 ** 3).toLocaleString('es-HN', {
+    maximumFractionDigits: 2,
+  })} GB`
+
 export default function Inicio() {
   const navegar = useNavigate()
   const [hoy] = useState(() => fechaLocal(new Date()))
@@ -54,6 +60,13 @@ export default function Inicio() {
   const enUnaSemana = sumarDias(hoy, 7)
 
   const { data: usuario } = useQuery({ queryKey: ['me'], queryFn: obtenerUsuarioActual })
+
+  const { data: acceso } = useQuery({
+    queryKey: ['acceso'],
+    queryFn: obtenerAcceso,
+    enabled: Boolean(usuario),
+    staleTime: 60_000,
+  })
 
   const { data: atencionesHoy, isPending: cargandoHoy } = useQuery({
     queryKey: ['atenciones', 'hoy', hoy],
@@ -97,6 +110,15 @@ export default function Inicio() {
   })
 
   const nombre = usuario ? `${usuario.nombres} ${usuario.apellidos}`.trim() || usuario.username : ''
+
+  const almacenamiento = acceso?.almacenamiento
+  const porcentajeAlmacenamiento = almacenamiento?.porcentaje ?? 0
+  const colorAlmacenamiento =
+    porcentajeAlmacenamiento >= 90
+      ? 'red'
+      : porcentajeAlmacenamiento >= 70
+        ? 'orange'
+        : 'green'
 
   const columnas: TableProps<Atencion>['columns'] = [
     {
@@ -150,6 +172,55 @@ export default function Inicio() {
       </div>
 
       <ConsumoIA esAdmin={usuario?.es_admin === true} />
+
+      {almacenamiento && (
+        <Card
+          title="Almacenamiento"
+          extra={
+            <Tag color={almacenamiento.limite_gb ? colorAlmacenamiento : 'default'}>
+              {almacenamiento.limite_gb
+                ? `${porcentajeAlmacenamiento.toFixed(1)} %`
+                : 'Sin límite'}
+            </Tag>
+          }
+        >
+          <Row gutter={[24, 16]} align="middle">
+            <Col xs={24} md={14}>
+              <Progress
+                percent={Math.min(porcentajeAlmacenamiento, 100)}
+                showInfo={false}
+                strokeColor={
+                  porcentajeAlmacenamiento >= 90
+                    ? '#cf1322'
+                    : porcentajeAlmacenamiento >= 70
+                      ? '#d46b08'
+                      : '#04a17f'
+                }
+              />
+              <Typography.Text type="secondary">
+                {formatoGB(almacenamiento.usado_bytes)} usados
+                {almacenamiento.limite_gb
+                  ? ` de ${almacenamiento.limite_gb} GB`
+                  : ' (sin límite)'}
+              </Typography.Text>
+            </Col>
+            <Col xs={24} md={10}>
+              <Statistic
+                title="Disponible"
+                value={
+                  almacenamiento.limite_gb
+                    ? formatoGB(almacenamiento.disponible_bytes)
+                    : 'Sin límite'
+                }
+              />
+            </Col>
+          </Row>
+          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
+            Documentos clínicos de la organización. El espacio se libera al eliminar
+            documentos o al ampliar el plan.
+          </Typography.Text>
+        </Card>
+      )}
 
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} xl={8}>

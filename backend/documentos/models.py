@@ -99,6 +99,9 @@ class Documento(models.Model):
             validar_tamano,
         ],
     )
+    # Tamaño del archivo en bytes. Se guarda al subir para calcular el uso del
+    # plan sin recorrer el almacenamiento en cada consulta.
+    tamano_bytes = models.PositiveBigIntegerField(default=0)
     subido_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -118,6 +121,14 @@ class Documento(models.Model):
 
     def __str__(self):
         return f"{self.get_tipo_display()} - {self.titulo}"
+
+    def save(self, *args, **kwargs):
+        if self.archivo and not self.tamano_bytes:
+            try:
+                self.tamano_bytes = int(self.archivo.size or 0)
+            except (OSError, ValueError):
+                self.tamano_bytes = 0
+        super().save(*args, **kwargs)
 
     @property
     def es_imagen(self) -> bool:

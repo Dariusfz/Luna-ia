@@ -40,6 +40,7 @@ import {
 } from '../api/documentos'
 import { listarHistorias } from '../api/historiaClinica'
 import { listarPacientes, listarSedes } from '../api/recursos'
+import { obtenerAcceso } from '../api/suscripciones'
 
 type ArchivoSubida = { originFileObj?: File }
 
@@ -63,6 +64,12 @@ function formatoTamano(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function formatoGB(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toLocaleString('es-HN', {
+    maximumFractionDigits: 2,
+  })} GB`
+}
+
 export default function Documentos() {
   const cliente = useQueryClient()
   const [pagina, setPagina] = useState(1)
@@ -80,6 +87,11 @@ export default function Documentos() {
   const [form] = Form.useForm<ValoresSubida>()
 
   const { data: usuario } = useQuery({ queryKey: ['me'], queryFn: obtenerUsuarioActual })
+  const { data: acceso } = useQuery({
+    queryKey: ['acceso'],
+    queryFn: obtenerAcceso,
+    staleTime: 60_000,
+  })
   const { data: sedes } = useQuery({ queryKey: ['sedes', 'true'], queryFn: () => listarSedes('true') })
 
   useEffect(() => {
@@ -140,6 +152,7 @@ export default function Documentos() {
     onSuccess: () => {
       message.success('Documento subido')
       cliente.invalidateQueries({ queryKey: ['documentos'] })
+      cliente.invalidateQueries({ queryKey: ['acceso'] })
       form.resetFields()
       setSubirAbierto(false)
     },
@@ -161,6 +174,7 @@ export default function Documentos() {
     onSuccess: () => {
       message.success('Documento eliminado')
       cliente.invalidateQueries({ queryKey: ['documentos'] })
+      cliente.invalidateQueries({ queryKey: ['acceso'] })
     },
     onError: (e) =>
       message.error(e instanceof ApiError ? e.message : 'No se pudo eliminar el documento.'),
@@ -281,10 +295,30 @@ export default function Documentos() {
       </div>
 
       <Alert
-        type="info"
+        type={acceso?.almacenamiento?.puede_subir === false ? 'warning' : 'info'}
         showIcon
-        message="Archivos privados"
-        description="Solo el personal con acceso a la sede puede verlos. Formatos: PDF, JPG, PNG o WEBP. Se descargan con tu sesión, no por enlaces públicos."
+        message={
+          acceso?.almacenamiento?.puede_subir === false
+            ? 'Sin espacio de almacenamiento'
+            : 'Archivos privados'
+        }
+        description={
+          <>
+            Solo el personal con acceso a la sede puede verlos. Formatos: PDF, JPG,
+            PNG o WEBP. Se descargan con tu sesión, no por enlaces públicos.
+            {acceso?.almacenamiento && (
+              <span style={{ display: 'block', marginTop: 4 }}>
+                Almacenamiento: {formatoGB(acceso.uso.almacenamiento_bytes)} de{' '}
+                {acceso.limites.almacenamiento_gb
+                  ? `${acceso.limites.almacenamiento_gb} GB`
+                  : 'sin límite'}{' '}
+                ({acceso.almacenamiento.porcentaje.toFixed(1)} %).
+                {acceso.almacenamiento.puede_subir === false &&
+                  ' Elimina documentos o cambia de plan para subir archivos nuevos.'}
+              </span>
+            )}
+          </>
+        }
       />
 
       <Card>
@@ -334,8 +368,14 @@ export default function Documentos() {
           <Button
             type="primary"
             icon={<PlusOutlined />}
-            disabled={!paciente}
-            title={paciente ? undefined : 'Elige primero un paciente'}
+            disabled={!paciente || acceso?.almacenamiento?.puede_subir === false}
+            title={
+              !paciente
+                ? 'Elige primero un paciente'
+                : acceso?.almacenamiento?.puede_subir === false
+                  ? 'El plan no tiene espacio de almacenamiento disponible'
+                  : undefined
+            }
             onClick={abrirSubida}
           >
             Subir documento

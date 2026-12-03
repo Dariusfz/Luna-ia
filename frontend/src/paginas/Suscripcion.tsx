@@ -9,6 +9,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Col,
   Collapse,
   Descriptions,
@@ -27,7 +28,7 @@ import {
 } from 'antd'
 import type { TableProps } from 'antd'
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import { ApiError } from '../api/cliente'
 import { obtenerUsuarioActual } from '../api/auth'
@@ -39,13 +40,17 @@ import {
   listarFacturasSuscripcion,
   listarPlanes,
   listarSaldosCredito,
+  obtenerAcceso,
   obtenerSuscripcionActual,
   previsualizarCambioPlan,
   type Ciclo,
+  type ConflictoLimites,
   type EstadoSuscripcion,
   type FacturaSuscripcion,
   type PreviewCambio,
 } from '../api/suscripciones'
+
+type DatosCambio = { plan: number; ciclo: Ciclo; sedesConservar?: number[] }
 
 const COLOR_ESTADO: Record<EstadoSuscripcion, string> = {
   prueba: 'blue',
@@ -92,14 +97,29 @@ const fecha = (valor: string | null) => {
 const tokens = (valor: number) =>
   valor === 0 ? 'Sin límite' : `${valor.toLocaleString('es-HN')} tokens/mes`
 
+const almacenamiento = (bytes: number) =>
+  `${(bytes / 1024 ** 3).toLocaleString('es-HN', {
+    maximumFractionDigits: 2,
+  })} GB`
+
 export default function Suscripcion() {
   const cliente = useQueryClient()
+  const navegar = useNavigate()
   const [parametros, setParametros] = useSearchParams()
   const [ciclo, setCiclo] = useState<Ciclo>('mensual')
   const [planManual, setPlanManual] = useState<number | null>(null)
   const [cicloManual, setCicloManual] = useState<Ciclo>('mensual')
-  const [cambio, setCambio] = useState<{ plan: number; ciclo: Ciclo } | null>(null)
+  const [cambio, setCambio] = useState<DatosCambio | null>(null)
   const [preview, setPreview] = useState<PreviewCambio | null>(null)
+  const [reconciliacion, setReconciliacion] = useState<{
+    cambio: DatosCambio
+    sedes: NonNullable<ConflictoLimites['sedes']>
+    usuarios?: ConflictoLimites['usuarios']
+  } | null>(null)
+  const [conflictoAlmacenamiento, setConflictoAlmacenamiento] = useState<
+    NonNullable<ConflictoLimites['almacenamiento']> | null
+  >(null)
+  const [sedesSeleccionadas, setSedesSeleccionadas] = useState<number[]>([])
 
   const { data: me } = useQuery({
     queryKey: ['me'],
@@ -110,6 +130,12 @@ export default function Suscripcion() {
   const { data: suscripcion, isPending } = useQuery({
     queryKey: ['suscripcion'],
     queryFn: obtenerSuscripcionActual,
+  })
+
+  const { data: acceso } = useQuery({
+    queryKey: ['acceso'],
+    queryFn: obtenerAcceso,
+    enabled: Boolean(me),
   })
 
   const { data: planes } = useQuery({
@@ -144,6 +170,61 @@ export default function Suscripcion() {
     setParametros(copia, { replace: true })
   }, [parametros, setParametros, cliente])
 
+  function manejarErrorCambio(e: unknown, variables: DatosCambio) {
+    if (e instanceof ApiError && e.status === 409) {
+      const datos = e.datos as ConflictoLimites | null
+      if (datos?.codigo === 'limites_excedidos' && datos.almacenamiento) {
+        setConflictoAlmacenamiento(datos.almacenamiento)
+        return
+      }
+      if (datos?.codigo === 'limites_excedidos' && datos.sedes?.opciones?.length) {
+        setReconciliacion({
+          cambio: variables,
+          sedes: datos.sedes,
+          usuarios: datos.usuarios,
+        })
+        setSedesSeleccionadas(datos.sedes.seleccionadas ?? [])
+        return
+      }
+    }
+    message.error(
+      e instanceof ApiError ? e.message : 'No se pudo cambiar el plan.',
+    )
+  }
+
+  function confirmarReconciliacion() {
+    if (!reconciliacion) return
+    if (reconciliacion.usuarios) {
+      message.warning(
+        'Primero desactiva los usuarios excedentes en Personal y vuelve a intentar.',
+      )
+      return
+    }
+    if (sedesSeleccionadas.length !== reconciliacion.sedes.limite) {
+      message.warning(
+        `Selecciona exactamente ${reconciliacion.sedes.limite} sede(s) para conservar.`,
+      )
+      return
+    }
+    const datos = {
+      ...reconciliacion.cambio,
+      sedesConservar: sedesSeleccionadas,
+    }
+    setReconciliacion(null)
+    previsualizar.mutate(datos)
+  }
+
+  function cambiarSeleccionSedes(valores: (string | number)[]) {
+    const ids = valores.map(Number)
+    if (reconciliacion && ids.length > reconciliacion.sedes.limite) {
+      message.warning(
+        `Puedes conservar como máximo ${reconciliacion.sedes.limite} sede(s).`,
+      )
+      return
+    }
+    setSedesSeleccionadas(ids)
+  }
+
   const pagar = useMutation({
     mutationFn: ({ plan, ciclo }: { plan: number; ciclo: Ciclo }) =>
       iniciarCheckout(plan, ciclo),
@@ -164,36 +245,32 @@ export default function Suscripcion() {
   })
 
   const previsualizar = useMutation({
-    mutationFn: ({ plan, ciclo }: { plan: number; ciclo: Ciclo }) =>
-      previsualizarCambioPlan(plan, ciclo),
+    mutationFn: ({ plan, ciclo, sedesConservar }: DatosCambio) =>
+      previsualizarCambioPlan(plan, ciclo, sedesConservar),
     onSuccess: (datos, variables) => {
       setPreview(datos)
       setCambio(variables)
     },
-    onError: (e) =>
-      message.error(
-        e instanceof ApiError ? e.message : 'No se pudo calcular el cambio de plan.',
-      ),
+    onError: (e, variables) => manejarErrorCambio(e, variables),
   })
 
   const confirmarCambio = useMutation({
-    mutationFn: ({ plan, ciclo }: { plan: number; ciclo: Ciclo }) =>
-      cambiarPlan(plan, ciclo),
+    mutationFn: ({ plan, ciclo, sedesConservar }: DatosCambio) =>
+      cambiarPlan(plan, ciclo, sedesConservar),
     onSuccess: () => {
       message.success(
         'Plan actualizado. El prorrateo se cobró automáticamente y los días no usados quedaron como crédito.',
       )
       setCambio(null)
       setPreview(null)
+      setReconciliacion(null)
       cliente.invalidateQueries({ queryKey: ['suscripcion'] })
       cliente.invalidateQueries({ queryKey: ['suscripcion', 'credito'] })
       cliente.invalidateQueries({ queryKey: ['suscripcion', 'facturas'] })
       cliente.invalidateQueries({ queryKey: ['acceso'] })
+      cliente.invalidateQueries({ queryKey: ['sedes'] })
     },
-    onError: (e) =>
-      message.error(
-        e instanceof ApiError ? e.message : 'No se pudo cambiar el plan.',
-      ),
+    onError: (e, variables) => manejarErrorCambio(e, variables),
   })
 
   const portal = useMutation({
@@ -238,6 +315,12 @@ export default function Suscripcion() {
   const ocupado =
     pagar.isPending || previsualizar.isPending || confirmarCambio.isPending
   const saldosCredito = creditos?.saldos ?? []
+  const excedeSedes = Boolean(
+    acceso?.limites.sedes && acceso.uso.sedes > acceso.limites.sedes,
+  )
+  const excedeUsuarios = Boolean(
+    acceso?.limites.usuarios && acceso.uso.usuarios > acceso.limites.usuarios,
+  )
   const aviso =
     estado === 'vencida' || !suscripcion.acceso_permitido
       ? {
@@ -326,6 +409,38 @@ export default function Suscripcion() {
           />
         )}
 
+        {(excedeSedes || excedeUsuarios) && (
+          <Alert
+            style={{ marginTop: 16 }}
+            type="warning"
+            showIcon
+            message="Tienes más recursos de los que permite el plan"
+            description={
+              [
+                excedeSedes
+                  ? `Sedes activas: ${acceso?.uso.sedes}/${acceso?.limites.sedes}`
+                  : null,
+                excedeUsuarios
+                  ? `Usuarios: ${acceso?.uso.usuarios}/${acceso?.limites.usuarios}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ') +
+              '. Para bajar de plan, desactiva los excedentes primero; el sistema no borra datos automáticamente.'
+            }
+            action={
+              <Space>
+                <Button size="small" onClick={() => navegar('/sedes')}>
+                  Sedes
+                </Button>
+                <Button size="small" onClick={() => navegar('/personal')}>
+                  Personal
+                </Button>
+              </Space>
+            }
+          />
+        )}
+
         {aviso && (
           <Alert
             style={{ marginTop: 16 }}
@@ -363,6 +478,23 @@ export default function Suscripcion() {
               ? saldosCredito
                   .map((saldo) => dinero(saldo.disponible, saldo.moneda))
                   .join(' · ')
+              : '—'}
+          </Descriptions.Item>
+          <Descriptions.Item label="Sedes">
+            {acceso ? `${acceso.uso.sedes} / ${acceso.limites.sedes || 'sin límite'}` : '—'}
+          </Descriptions.Item>
+          <Descriptions.Item label="Usuarios">
+            {acceso
+              ? `${acceso.uso.usuarios} / ${acceso.limites.usuarios || 'sin límite'}`
+              : '—'}
+          </Descriptions.Item>
+          <Descriptions.Item label="Almacenamiento">
+            {acceso
+              ? `${almacenamiento(acceso.uso.almacenamiento_bytes ?? 0)} / ${
+                  acceso.limites.almacenamiento_gb
+                    ? `${acceso.limites.almacenamiento_gb} GB`
+                    : 'sin límite'
+                }`
               : '—'}
           </Descriptions.Item>
         </Descriptions>
@@ -431,7 +563,10 @@ export default function Suscripcion() {
                     ))}
                     <Typography.Text type="secondary">
                       Límites: {plan.limite_sedes} sedes · {plan.limite_usuarios}{' '}
-                      usuarios · {tokens(plan.limite_tokens_llm)}
+                      usuarios · {tokens(plan.limite_tokens_llm)} ·{' '}
+                      {plan.limite_almacenamiento_gb
+                        ? `${plan.limite_almacenamiento_gb} GB de almacenamiento`
+                        : 'almacenamiento sin límite'}
                     </Typography.Text>
                     {plan.modulos_detalle.length > 0 && (
                       <Typography.Text type="secondary">
@@ -555,6 +690,104 @@ export default function Suscripcion() {
       )}
 
       <Modal
+        title="Elige las sedes que se mantendrán activas"
+        open={Boolean(reconciliacion)}
+        onCancel={() => setReconciliacion(null)}
+        onOk={confirmarReconciliacion}
+        okText="Continuar"
+        cancelText="Cancelar"
+        okButtonProps={{
+          disabled:
+            Boolean(reconciliacion?.usuarios) ||
+            sedesSeleccionadas.length !== reconciliacion?.sedes.limite,
+        }}
+        destroyOnHidden
+      >
+        {reconciliacion && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Alert
+              type="warning"
+              showIcon
+              message={`El plan permite ${reconciliacion.sedes.limite} sede(s) activa(s) y tienes ${reconciliacion.sedes.uso}`}
+              description="Las sedes que no marques quedarán inactivas. No se borran: pacientes, citas e historial se conservan."
+            />
+            {reconciliacion.usuarios && (
+              <Alert
+                type="error"
+                showIcon
+                message={`También hay usuarios excedentes: ${reconciliacion.usuarios.uso}/${reconciliacion.usuarios.limite}`}
+                description="Desactiva usuarios en Personal antes de continuar. El cambio de plan no se aplicará hasta que estén dentro del límite."
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setReconciliacion(null)
+                      navegar('/personal')
+                    }}
+                  >
+                    Ir a Personal
+                  </Button>
+                }
+              />
+            )}
+            <Checkbox.Group
+              value={sedesSeleccionadas}
+              onChange={cambiarSeleccionSedes}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+            >
+              {reconciliacion.sedes.opciones.map((sede) => (
+                <Checkbox key={sede.id} value={sede.id}>
+                  {sede.nombre}
+                </Checkbox>
+              ))}
+            </Checkbox.Group>
+            <Typography.Text type="secondary">
+              Seleccionadas {sedesSeleccionadas.length} de{' '}
+              {reconciliacion.sedes.limite}.
+            </Typography.Text>
+          </Space>
+        )}
+      </Modal>
+
+      <Modal
+        title="No hay espacio suficiente para bajar de plan"
+        open={Boolean(conflictoAlmacenamiento)}
+        onCancel={() => setConflictoAlmacenamiento(null)}
+        footer={[
+          <Button
+            key="docs"
+            onClick={() => {
+              setConflictoAlmacenamiento(null)
+              navegar('/documentos')
+            }}
+          >
+            Ir a Documentos
+          </Button>,
+          <Button
+            key="ok"
+            type="primary"
+            onClick={() => setConflictoAlmacenamiento(null)}
+          >
+            Entendido
+          </Button>,
+        ]}
+        destroyOnHidden
+      >
+        {conflictoAlmacenamiento && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Alert
+              type="warning"
+              showIcon
+              message={`El plan nuevo incluye ${conflictoAlmacenamiento.limite_gb} GB y tienes ${almacenamiento(
+                conflictoAlmacenamiento.uso_bytes,
+              )} en documentos`}
+              description="Elimina documentos en el módulo Documentos o elige un plan con más espacio. La bajada no se aplicará hasta que el uso quede dentro del límite."
+            />
+          </Space>
+        )}
+      </Modal>
+
+      <Modal
         title="Confirmar cambio de plan"
         open={Boolean(cambio && preview)}
         onCancel={() => {
@@ -569,6 +802,14 @@ export default function Suscripcion() {
       >
         {preview && (
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {cambio?.sedesConservar?.length ? (
+              <Alert
+                type="warning"
+                showIcon
+                message={`Se conservarán ${cambio.sedesConservar.length} sede(s)`}
+                description="Las sedes que no seleccionaste quedarán inactivas al confirmar. No se borran: sus pacientes, citas e historial se conservan."
+              />
+            ) : null}
             {preview.sin_cobro ? (
               <Alert
                 type="success"

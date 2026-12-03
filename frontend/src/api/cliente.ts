@@ -2,11 +2,19 @@ export class ApiError extends Error {
   status: number
   /** Errores por campo devueltos por la API, por ejemplo { telefono: "..." }. */
   campos: Record<string, string>
+  /** Cuerpo completo de la respuesta, para códigos y datos adicionales. */
+  datos: unknown
 
-  constructor(status: number, mensaje: string, campos: Record<string, string> = {}) {
+  constructor(
+    status: number,
+    mensaje: string,
+    campos: Record<string, string> = {},
+    datos: unknown = null,
+  ) {
     super(mensaje)
     this.status = status
     this.campos = campos
+    this.datos = datos
   }
 }
 
@@ -76,7 +84,12 @@ export async function api<T>(ruta: string, opciones: Opciones = {}): Promise<T> 
 
   const datos: unknown = await respuesta.json().catch(() => null)
   if (!respuesta.ok) {
-    throw new ApiError(respuesta.status, mensajeDeError(datos), camposDeError(datos))
+    throw new ApiError(
+      respuesta.status,
+      mensajeDeError(datos),
+      camposDeError(datos),
+      datos,
+    )
   }
   return datos as T
 }

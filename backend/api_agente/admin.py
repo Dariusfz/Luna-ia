@@ -1,6 +1,7 @@
 ﻿from django.contrib import admin
 
 from .models import (
+    ConfiguracionAgente,
     ConsumoLLM,
     ConversacionWhatsApp,
     MensajeWhatsApp,
@@ -8,6 +9,17 @@ from .models import (
     SolicitudDisponibilidad,
     TokenServicio,
 )
+
+
+@admin.register(ConfiguracionAgente)
+class ConfiguracionAgenteAdmin(admin.ModelAdmin):
+    """Interruptor global: apagarlo detiene al agente en todos los hilos."""
+
+    list_display = ["activo", "motivo", "actualizado", "actualizado_por"]
+
+    def has_add_permission(self, request):
+        # Es una fila única; se crea con la migración.
+        return not ConfiguracionAgente.objects.exists()
 
 
 @admin.register(TokenServicio)

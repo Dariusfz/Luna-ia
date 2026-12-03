@@ -16,13 +16,16 @@ type Props = {
   abierto: boolean
   sede: Sede | null
   onCerrar: () => void
+  puedeActivar?: boolean
 }
 
 /** Crear o editar una sede (solo admin). Si `sede` viene, se edita. */
-export default function FormSede({ abierto, sede, onCerrar }: Props) {
+export default function FormSede({ abierto, sede, onCerrar, puedeActivar = true }: Props) {
   const [form] = Form.useForm<DatosSede>()
   const cliente = useQueryClient()
   const editando = sede !== null
+  const bloquearActivacion =
+    editando && sede !== null && !sede.activa && !puedeActivar
 
   const { data: sedes } = useQuery({
     queryKey: ['sedes', 'true'],
@@ -102,8 +105,17 @@ export default function FormSede({ abierto, sede, onCerrar }: Props) {
           </Form.Item>
         )}
         {editando && (
-          <Form.Item name="activa" label="Activa" valuePropName="checked">
-            <Switch />
+          <Form.Item
+            name="activa"
+            label="Activa"
+            valuePropName="checked"
+            extra={
+              bloquearActivacion
+                ? 'Tu plan ya alcanzó el máximo de sedes activas. Desactiva otra sede o cambia de plan para activar esta.'
+                : undefined
+            }
+          >
+            <Switch disabled={bloquearActivacion} />
           </Form.Item>
         )}
       </Form>

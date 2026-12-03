@@ -5,6 +5,9 @@ import { obtenerConsumoIA, type ConsumoIA as DatosConsumo } from '../api/agente'
 
 const formatoNumero = (valor: number) => valor.toLocaleString('es-HN')
 
+const fechaCorta = (iso: string) =>
+  new Date(iso).toLocaleDateString('es-HN', { day: '2-digit', month: '2-digit', year: 'numeric' })
+
 const etiquetaEstado: Record<DatosConsumo['estado'], string> = {
   verde: 'Saludable',
   naranja: 'Cerca del límite',
@@ -75,9 +78,24 @@ export default function ConsumoIA({ esAdmin }: Props) {
           )}
           <Typography.Text type="secondary" style={{ display: 'block', textAlign: 'center' }}>
             {data.limite_tokens > 0
-              ? `Límite mensual: ${formatoNumero(data.limite_tokens)} tokens`
-              : 'Configura un límite mensual en la organización'}
+              ? `Límite del periodo: ${formatoNumero(data.limite_tokens)} tokens`
+              : 'Configura un límite de tokens en la organización'}
           </Typography.Text>
+          {data.limite_tokens > 0 && data.periodo_meses > 1 && (
+            <Typography.Text type="secondary" style={{ display: 'block', textAlign: 'center', fontSize: 12 }}>
+              {formatoNumero(data.limite_tokens_mensual)} tokens/mes ×{' '}
+              {data.periodo_meses} meses
+            </Typography.Text>
+          )}
+          {data.periodo_fin ? (
+            <Typography.Text type="secondary" style={{ display: 'block', textAlign: 'center', fontSize: 12 }}>
+              Del {fechaCorta(data.periodo_inicio)} al {fechaCorta(data.periodo_fin)}
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="secondary" style={{ display: 'block', textAlign: 'center', fontSize: 12 }}>
+              Desde el {fechaCorta(data.periodo_inicio)}
+            </Typography.Text>
+          )}
         </Col>
 
         <Col xs={24} md={16}>
@@ -142,7 +160,8 @@ export default function ConsumoIA({ esAdmin }: Props) {
 
       <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
         Los tokens del agente de WhatsApp y del asistente IA comparten el mismo
-        límite mensual. El indicador cambia a naranja al 70 % y a rojo al 90 %.
+        límite. El consumo se reinicia cuando se renueva la suscripción, no el
+        día 1 de cada mes. El indicador cambia a naranja al 70 % y a rojo al 90 %.
       </Typography.Text>
     </Card>
   )

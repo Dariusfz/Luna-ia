@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from . import disponibilidad_sesion, recordatorios, vigencia
 from .cifrado import cifrar
-from .models import ConversacionWhatsApp, MensajeWhatsApp
+from .models import ConfiguracionAgente, ConversacionWhatsApp, MensajeWhatsApp
 from .tasks import procesar_admin, procesar_audio, procesar_recordatorio, procesar_texto
 
 logger = logging.getLogger(__name__)
@@ -168,6 +168,7 @@ class WebhookEvolutionView(APIView):
             and recordatorios.detectar_respuesta(texto)
             and recordatorios.hay_recordatorio_activo(telefono)
         )
+        agente_activo = ConfiguracionAgente.esta_activo()
         try:
             with transaction.atomic():
                 conversacion = ConversacionWhatsApp.objects.filter(telefono=telefono).first()
@@ -225,6 +226,17 @@ class WebhookEvolutionView(APIView):
             tarea = procesar_admin
         else:
             tarea = procesar_audio if tipo == MensajeWhatsApp.Tipo.AUDIO else procesar_texto
+
+        # Interruptor global: con el agente apagado el mensaje se guarda para que
+        # el personal lo lea en el panel, pero no se llama al LLM ni se responde.
+        # La respuesta a un recordatorio es determinista (no gasta tokens), así
+        # que se sigue atendiendo igual que en un hilo pausado.
+        if not agente_activo and tarea is not procesar_recordatorio:
+            logger.info(
+                "Agente WhatsApp apagado; mensaje %s guardado sin respuesta", wa_id
+            )
+            return Response(status=status.HTTP_200_OK)
+
         # Encolar solo cuando la transacción esté confirmada, para que el worker vea el registro.
         transaction.on_commit(lambda: tarea.delay(registro.pk))
         return Response(status=status.HTTP_200_OK)

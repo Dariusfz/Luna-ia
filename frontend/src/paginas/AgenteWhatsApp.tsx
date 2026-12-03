@@ -3,6 +3,7 @@ import {
   MessageOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
+  PoweroffOutlined,
   ReloadOutlined,
   RobotOutlined,
   SearchOutlined,
@@ -37,9 +38,11 @@ import { useEffect, useMemo, useState } from 'react'
 
 import {
   actualizarAgenteActivo,
+  actualizarEstadoAgente,
   eliminarConversacionAgente,
   listarConversacionesAgente,
   obtenerConversacionAgente,
+  obtenerEstadoAgente,
   obtenerResumenAgente,
   type ConversacionAgente,
   type EstadoConversacion,
@@ -221,6 +224,13 @@ export default function AgenteWhatsApp() {
     refetchInterval: 60_000,
   })
 
+  const { data: estadoAgente } = useQuery({
+    queryKey: ['agente', 'estado'],
+    queryFn: obtenerEstadoAgente,
+    enabled: puede,
+    refetchInterval: 60_000,
+  })
+
   const { data: detalle, isPending: cargandoDetalle } = useQuery({
     queryKey: ['agente', 'conversacion', seleccionada],
     queryFn: () => obtenerConversacionAgente(seleccionada as number),
@@ -236,6 +246,20 @@ export default function AgenteWhatsApp() {
     },
     onError: (e) =>
       message.error(e instanceof ApiError ? e.message : 'No se pudo cambiar el estado.'),
+  })
+
+  const cambiarEstadoAgente = useMutation({
+    mutationFn: (activo: boolean) => actualizarEstadoAgente({ activo }),
+    onSuccess: (resultado) => {
+      message.success(
+        resultado.activo
+          ? 'Agente encendido: vuelve a responder a los pacientes'
+          : 'Agente apagado: nadie recibirá respuestas automáticas',
+      )
+      cliente.invalidateQueries({ queryKey: ['agente'] })
+    },
+    onError: (e) =>
+      message.error(e instanceof ApiError ? e.message : 'No se pudo cambiar el agente.'),
   })
 
   const eliminar = useMutation({
@@ -278,9 +302,14 @@ export default function AgenteWhatsApp() {
       title: 'Agente',
       dataIndex: 'agente_activo',
       key: 'agente',
-      render: (activo: boolean) => (
-        <Tag color={activo ? 'success' : 'warning'}>{activo ? 'Activo' : 'Pausado'}</Tag>
-      ),
+      render: (activo: boolean) => {
+        if (estadoAgente && !estadoAgente.activo) {
+          return <Tag color="red">Apagado (global)</Tag>
+        }
+        return (
+          <Tag color={activo ? 'success' : 'warning'}>{activo ? 'Activo' : 'Pausado'}</Tag>
+        )
+      },
     },
     {
       title: 'Mensajes',
@@ -329,7 +358,7 @@ export default function AgenteWhatsApp() {
           {usuario?.es_admin && (
             <Popconfirm
               title="¿Eliminar esta conversación?"
-              description="Se borran todos sus mensajes. No se puede recuperar."
+              description="Se borran todos sus mensajes y la pausa de este número. Si vuelve a escribir, se crea un hilo nuevo con el agente activo (salvo que el interruptor global esté apagado)."
               okText="Eliminar"
               cancelText="Cancelar"
               okButtonProps={{ danger: true }}
@@ -370,6 +399,92 @@ export default function AgenteWhatsApp() {
           {usuario && !usuario.es_admin ? ' Solo ves las conversaciones de tus sedes.' : ''}
         </Typography.Text>
       </div>
+
+      {estadoAgente && (
+        <Card>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 16,
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+            }}
+          >
+            <Space align="start">
+              <Avatar
+                size={48}
+                style={{ backgroundColor: estadoAgente.activo ? '#238781' : '#8c8c8c' }}
+                icon={<RobotOutlined />}
+              />
+              <div>
+                <Space size={8}>
+                  <Typography.Text strong>Agente automático</Typography.Text>
+                  <Tag color={estadoAgente.activo ? 'success' : 'error'}>
+                    {estadoAgente.activo ? 'Encendido' : 'Apagado'}
+                  </Tag>
+                </Space>
+                <Typography.Text type="secondary" style={{ display: 'block' }}>
+                  {estadoAgente.activo
+                    ? 'Responde y agenda por WhatsApp en todas las conversaciones.'
+                    : 'No responde a nadie. Los mensajes se siguen guardando en el panel para atenderlos a mano.'}
+                </Typography.Text>
+                {!estadoAgente.activo && estadoAgente.actualizado && (
+                  <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                    Apagado
+                    {estadoAgente.actualizado_por_nombre ? ` por ${estadoAgente.actualizado_por_nombre}` : ''}
+                    {` · ${formatoFecha(estadoAgente.actualizado)}`}
+                    {estadoAgente.motivo ? ` · ${estadoAgente.motivo}` : ''}
+                  </Typography.Text>
+                )}
+                <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                  Este interruptor es distinto del botón de cada hilo: apagarlo detiene al
+                  agente en toda la clínica y no gasta tokens.
+                </Typography.Text>
+              </div>
+            </Space>
+
+            {usuario?.es_admin &&
+              (estadoAgente.activo ? (
+                <Popconfirm
+                  title="¿Apagar el agente para toda la clínica?"
+                  description="No responderá ni agendará en ningún chat hasta que lo vuelvas a encender. Los mensajes se siguen guardando."
+                  okText="Apagar"
+                  cancelText="Cancelar"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => cambiarEstadoAgente.mutate(false)}
+                >
+                  <Button
+                    danger
+                    icon={<PoweroffOutlined />}
+                    loading={cambiarEstadoAgente.isPending}
+                  >
+                    Apagar agente
+                  </Button>
+                </Popconfirm>
+              ) : (
+                <Button
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  loading={cambiarEstadoAgente.isPending}
+                  onClick={() => cambiarEstadoAgente.mutate(true)}
+                >
+                  Encender agente
+                </Button>
+              ))}
+          </div>
+
+          {!estadoAgente.activo && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: 16 }}
+              message="El agente está apagado"
+              description="Los pacientes pueden escribir y sus mensajes aparecen en el panel, pero nadie recibe respuesta automática. Reactívalo cuando termines de atender a mano."
+            />
+          )}
+        </Card>
+      )}
 
       <Row gutter={[16, 16]}>
         <Col xs={12} sm={8} xl={4}>
@@ -544,6 +659,14 @@ export default function AgenteWhatsApp() {
         {cargandoDetalle && <Typography.Text type="secondary">Cargando conversación...</Typography.Text>}
         {detalle && (
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+            {estadoAgente && !estadoAgente.activo && (
+              <Alert
+                type="warning"
+                showIcon
+                message="El agente está apagado para toda la clínica"
+                description="Aunque este hilo esté activo, no se responderá hasta encender el agente en el recuadro superior."
+              />
+            )}
             <Descriptions bordered size="small" column={1}>
               <Descriptions.Item label="Paciente">
                 {detalle.paciente_nombre || 'Sin registrar'}
@@ -553,9 +676,13 @@ export default function AgenteWhatsApp() {
                 <EstadoTag estado={detalle.estado} />
               </Descriptions.Item>
               <Descriptions.Item label="Agente">
-                <Tag color={detalle.agente_activo ? 'success' : 'warning'}>
-                  {detalle.agente_activo ? 'Activo' : 'Pausado (atención humana)'}
-                </Tag>
+                {estadoAgente && !estadoAgente.activo ? (
+                  <Tag color="red">Apagado (global)</Tag>
+                ) : (
+                  <Tag color={detalle.agente_activo ? 'success' : 'warning'}>
+                    {detalle.agente_activo ? 'Activo' : 'Pausado (atención humana)'}
+                  </Tag>
+                )}
               </Descriptions.Item>
               <Descriptions.Item label="Creada">{formatoFecha(detalle.creada)}</Descriptions.Item>
               <Descriptions.Item label="Última actividad">

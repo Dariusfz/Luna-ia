@@ -138,7 +138,16 @@ export default function Personal() {
                 </Button>
               </Popconfirm>
             ) : (
-              <Button size="small" onClick={() => cambiarEstado.mutate({ id: u.id, activo: true })}>
+              <Button
+                size="small"
+                onClick={() => cambiarEstado.mutate({ id: u.id, activo: true })}
+                disabled={!puedeInvitar}
+                title={
+                  puedeInvitar
+                    ? undefined
+                    : 'Tu plan ya alcanzó el máximo de usuarios activos'
+                }
+              >
                 Activar
               </Button>
             )}

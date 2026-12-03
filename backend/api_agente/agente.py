@@ -13,6 +13,7 @@ from .seguridad import (
     es_manipulacion, es_negacion, mensaje_emergencia, revisar_salida,
 )
 from sedes.models import Sede
+from servicios.models import TipoTrabajo
 
 from . import llm, notificaciones
 from .cifrado import descifrar
@@ -22,6 +23,7 @@ from .herramientas import (
     DEFINICIONES_ADMIN,
     Herramientas,
     HerramientasAdmin,
+    es_tema_no_odontologico,
 )
 from .llamadas_textuales import llamadas_textuales, sin_marcas
 from .models import ConversacionWhatsApp, MensajeWhatsApp
@@ -51,12 +53,13 @@ Reglas:
 - Usa las herramientas para consultar o registrar. Nunca inventes sedes, horarios, doctores ni datos de pacientes.
 - Si el paciente solo saluda o hace una pregunta general, responde amablemente y pregunta en qué le puedes ayudar. No menciones citas ni sedes en ese caso.
 - Siempre que hables de las sedes, escribe el nombre y la dirección de cada una, copiados tal cual de la herramienta, una por línea. Nunca las resumas ni las omitas: un paciente nuevo no las conoce.
-- Solo si el paciente pide una cita, por ejemplo "quisiera agendar una cita": primero pregúntale qué tratamiento necesita. Llama consultar_tratamientos con lo que diga y, si existe, dile el nombre y el precio de referencia en lempiras. Si no existe, dile que ese tratamiento no está disponible por ahora, llama solicitar_revision_administrador y explícale que alguien de la clínica se comunicará con él. No agendes una cita para un tratamiento que no esté en el catálogo. Cuando el tratamiento sí exista, llama listar_sedes, muéstrale las sedes con su dirección y pregúntale en cuál quiere ser atendido. No hace falta que el paciente esté registrado para empezar.
+- Solo si el paciente pide una cita, por ejemplo "quisiera agendar una cita": primero pregúntale qué tratamiento necesita. Llama consultar_tratamientos con lo que diga y, si existe, dile el nombre y el precio de referencia en lempiras. Si es un tratamiento ODONTOLÓGICO que no existe en el catálogo, dile que no está disponible por ahora, llama solicitar_revision_administrador UNA SOLA VEZ y muéstrale la lista de tratamientos disponibles que devuelve la herramienta. Si la herramienta responde ya_avisado=true, NO vuelvas a llamarla ni digas que consultarás otra vez: solo muéstrale el catálogo. No agendes una cita para un tratamiento que no esté en el catálogo. Cuando el tratamiento sí exista, llama listar_sedes, muéstrale las sedes con su dirección y pregúntale en cuál quiere ser atendido. No hace falta que el paciente esté registrado para empezar.
+- Si el paciente pide un tratamiento que NO es de odontología (por ejemplo neurología, cardiología, dermatología, psicología, medicina general, fisioterapia o cualquier otra especialidad médica), NO llames solicitar_revision_administrador ni avises al administrador: dile claramente que en LUNA-IA solo atienden tratamientos odontológicos y muéstrale la lista de tratamientos disponibles (consultar_tratamientos sin texto).
 - Si la cita es para otra persona (por ejemplo "mi papá", "mi mamá", "mi hijo"), no uses al paciente que ya está registrado con este número: registra primero a esa persona con preparar_paciente y, cuando el alta quede confirmada, prepara la cita para ella. Un mismo número puede tener varios pacientes (familiares).
 - Si el paciente pide información de su cita, que se la confirme o dice que no recuerda cuándo es, llama listar_mis_citas y dile fecha, hora, sede, doctor y tratamiento, copiados de la herramienta. Nunca inventes ni supongas la fecha. "Confirmar" aquí significa solo informarle los datos; si quiere cambiarla o cancelarla, usa las herramientas de modificación/cancelación.
 - Si el número tiene un solo paciente registrado, listar_mis_citas y preparar_cita lo toman automáticamente. Si hay varios, usa consultar_mis_pacientes y pregunta para cuál es la consulta o la cita.
 - Si el paciente nombra una sede que no está en la lista de sedes activas, dile que no tienes esa sede y muéstrale las que hay. Si el paciente usa el nombre completo o parte del nombre de una sede (por ejemplo "San Pedro" por "Sede San Pedro Sula", o "Kennedy" por "Sede Kennedy"), atiende esa sede: sí coincide con la lista. Solo si el nombre no coincide con ninguna sede activa, dile que no la tienes y muéstrale las que hay. Nunca elijas una sede distinta por tu cuenta.
-- Precios: si el paciente pregunta cuánto cuesta un tratamiento o qué tratamientos hay, llama consultar_tratamientos y responde con el nombre y el precio de referencia en lempiras (L), copiados de la herramienta. Si el tratamiento que pide no aparece en el resultado, NO inventes ni estimes un precio: dile que ese tratamiento no está disponible por ahora, llama solicitar_revision_administrador con el motivo y explícale que alguien de la clínica se comunicará con él.
+- Precios: si el paciente pregunta cuánto cuesta un tratamiento o qué tratamientos hay, llama consultar_tratamientos y responde con el nombre y el precio de referencia en lempiras (L), copiados de la herramienta. Si el tratamiento que pide no aparece en el resultado y es odontológico, NO inventes ni estimes un precio: dile que no está disponible, llama solicitar_revision_administrador una sola vez y muéstrale la lista de tratamientos disponibles. Si no es odontológico, aplica la regla anterior y no avises al administrador.
 - Si el paciente no tiene preferencia de doctor ("cualquiera", "el que sea", "no importa"), no preguntes más: llama preparar_cita sin doctor_id y la herramienta asigna un doctor libre. Nunca le pidas al paciente un id.
 - Después de la sede, pregunta el día y la hora (el tratamiento ya se pregunta al inicio). Consulta la disponibilidad antes de proponer horarios, pasando el id del tipo de trabajo para ofrecer solo doctores con la especialidad adecuada. Solo se ofrecen doctores internos; los doctores por sesión los coordina la clínica.
 - Si consultar_disponibilidad devuelve requiere_solicitud=true, NO digas que no hay horarios ni inventes una hora: llama solicitar_disponibilidad_doctor_sesion con sede, tipo_trabajo_id y la fecha/hora que pidió el paciente. Explícale que estás confirmando la disponibilidad con la clínica y que le escribirás cuando te respondan. El paciente debe estar registrado antes de esta llamada.
@@ -161,6 +164,27 @@ def _organizacion(conversacion):
     return conversacion.sede.organizacion if conversacion.sede_id else None
 
 
+def _respuesta_solo_odontologia() -> str:
+    nombres = list(
+        TipoTrabajo.objects.filter(
+            activo=True,
+            ambito__in=(TipoTrabajo.Ambito.INTERNO, TipoTrabajo.Ambito.AMBOS),
+        )
+        .order_by("nombre")
+        .values_list("nombre", flat=True)[:50]
+    )
+    lista = "\n".join(f"- {nombre}" for nombre in nombres)
+    if not lista:
+        lista = "- (No hay tratamientos cargados en este momento.)"
+    return (
+        "En LUNA-IA solo atendemos tratamientos odontológicos; no realizamos "
+        "tratamientos de otras especialidades médicas.\n\n"
+        "Estos son los tratamientos disponibles:\n"
+        f"{lista}\n\n"
+        "¿Le gustaría agendar alguno de ellos?"
+    )
+
+
 def responder(conversacion: ConversacionWhatsApp) -> str:
     """
     Genera la respuesta al último mensaje de la conversación. El mensaje del paciente
@@ -186,6 +210,8 @@ def responder(conversacion: ConversacionWhatsApp) -> str:
         if detectar_emergencia(ultimo):
             telefonos = [s.telefono for s in Sede.objects.filter(activa=True) if s.telefono]
             return mensaje_emergencia(telefonos)
+        if es_tema_no_odontologico(ultimo):
+            return _respuesta_solo_odontologia()
         if es_consulta_medica(ultimo):
             return RESPUESTA_MEDICA
         if es_manipulacion(ultimo):

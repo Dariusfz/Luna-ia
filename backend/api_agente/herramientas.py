@@ -146,6 +146,53 @@ def _sin_acentos(texto: str) -> str:
     return "".join(c for c in descompuesto if unicodedata.category(c) != "Mn")
 
 
+# Especialidades que no son odontología. Se usan para no molestar al admin con
+# solicitudes que la clínica no realiza.
+TERMINOS_NO_ODONTOLOGICOS = (
+    "neurolog",
+    "cardiolog",
+    "dermatolog",
+    "psicolog",
+    "psiquiatr",
+    "oftalmolog",
+    "pediatr",
+    "ginecolog",
+    "urolog",
+    "traumatolog",
+    "endocrinolog",
+    "gastroenterolog",
+    "oncolog",
+    "otorrinolaringolog",
+    "reumatolog",
+    "nefrolog",
+    "hematolog",
+    "neumolog",
+    "alergolog",
+    "infectolog",
+    "geriatr",
+    "obstetric",
+    "fisioterap",
+    "nutricion",
+    "quiropract",
+    "podolog",
+    "veterinar",
+    "medicina general",
+    "terapia fisica",
+)
+
+
+def es_tema_no_odontologico(texto: str) -> bool:
+    """True si el texto menciona una especialidad claramente ajena a odontología."""
+    limpio = _sin_acentos(texto or "")
+    if "odontopediatr" in limpio:  # odontopediatría sí es odontología
+        return False
+    return any(termino in limpio for termino in TERMINOS_NO_ODONTOLOGICOS)
+
+
+def _clave_motivo(texto: str) -> str:
+    return " ".join(_sin_acentos(texto or "").split())[:120]
+
+
 def _tratamiento_mencionado(textos, nombre: str) -> bool:
     """True si el paciente nombró alguna palabra significativa del tratamiento, tolerando
     errores de escritura ('estraccion' para 'Extraccion'). Evita elegir uno que no pidió."""
@@ -472,9 +519,19 @@ class Herramientas:
         notificaciones.notificar_cita_creada(cita)
         return disponibilidad_sesion.resumen_cita(cita)
 
+    def _tratamientos_disponibles(self) -> list[str]:
+        return list(
+            TipoTrabajo.objects.filter(
+                activo=True, ambito__in=AMBITOS_INTERNOS
+            )
+            .order_by("nombre")
+            .values_list("nombre", flat=True)[:50]
+        )
+
     def consultar_tratamientos(self, args):
-        """Catálogo activo con precio de referencia. Si no hay coincidencia, el modelo debe
-        decir que consultará con el administrador (solicitar_revision_administrador)."""
+        """Catálogo activo con precio de referencia. También sirve para mostrar
+        al paciente qué tratamientos hay cuando pide algo no odontológico o fuera
+        del catálogo."""
         texto = str(args.get("texto") or "").strip()
         tratamientos = TipoTrabajo.objects.filter(
             activo=True, ambito__in=AMBITOS_INTERNOS
@@ -492,13 +549,56 @@ class Herramientas:
         ]
 
     def solicitar_revision_administrador(self, args):
-        """Avisa al administrador que el paciente pide un tratamiento que no está en el catálogo."""
+        """Avisa al administrador por un tratamiento ODONTOLÓGICO que no está en
+        el catálogo. Nunca avisa por especialidades ajenas (neurología, etc.) y
+        no repite el mismo aviso dentro de 24 horas."""
         motivo = str(args.get("motivo") or "").strip()[:300]
+        disponibles = self._tratamientos_disponibles()
+
+        if not motivo:
+            return {
+                "registrado": False,
+                "error": "Falta el tratamiento solicitado.",
+                "tratamientos_disponibles": disponibles,
+            }
+        if es_tema_no_odontologico(motivo):
+            logger.info(
+                "Solicitud no odontológica ignorada (conversación %s): %s",
+                self.conversacion.pk,
+                motivo,
+            )
+            return {
+                "registrado": False,
+                "no_odontologico": True,
+                "tratamientos_disponibles": disponibles,
+            }
+
+        clave = _clave_motivo(motivo)
+        avisos = dict(self.conversacion.avisos_tratamiento or {})
+        ahora = timezone.now()
+        previo = parse_datetime(avisos.get(clave, ""))
+        if previo is not None:
+            if timezone.is_naive(previo):
+                previo = timezone.make_aware(previo)
+            if ahora - previo < timedelta(hours=24):
+                return {
+                    "registrado": False,
+                    "ya_avisado": True,
+                    "tratamientos_disponibles": disponibles,
+                }
+
         logger.warning(
-            "Revisión de precios pendiente (conversación %s): %s", self.conversacion.pk, motivo
+            "Revisión de precios pendiente (conversación %s): %s",
+            self.conversacion.pk,
+            motivo,
         )
         notificaciones.notificar_tratamiento_no_disponible(self.conversacion, motivo)
-        return {"registrado": True}
+        avisos[clave] = ahora.isoformat()
+        self.conversacion.avisos_tratamiento = avisos
+        self.conversacion.save(
+            update_fields=["avisos_tratamiento", "ultima_actividad"]
+        )
+        return {"registrado": True, "tratamientos_disponibles": disponibles}
 
     def consultar_mis_pacientes(self, args):
         return [
@@ -1295,16 +1395,18 @@ DEFINICIONES = [
     _herramienta("cancelar_accion", "Descarta la acción pendiente si el paciente no la quiere."),
     _herramienta(
         "consultar_tratamientos",
-        "Tratamientos activos con su precio de referencia en lempiras (L). Úsala cuando el paciente "
-        "pregunte cuánto cuesta algo o qué tratamientos hay. Con 'texto' filtra por nombre.",
+        "Tratamientos odontológicos activos con su precio de referencia en lempiras (L). "
+        "Úsala cuando el paciente pregunte cuánto cuesta algo, qué tratamientos hay, o para "
+        "mostrar el catálogo cuando pida algo no odontológico o no disponible.",
         {"texto": {**TEXTO, "description": "Parte del nombre del tratamiento (opcional)"}},
     ),
     _herramienta(
         "solicitar_revision_administrador",
-        "Avisa al administrador que el paciente pide un tratamiento que NO aparece en "
-        "consultar_tratamientos. Llámala y dile al paciente que ese tratamiento no está disponible "
-        "por ahora y que alguien de la clínica se comunicará con él.",
-        {"motivo": {**TEXTO, "description": "Qué tratamiento o precio pidió el paciente"}},
+        "Avisa al administrador SOLO por un tratamiento ODONTOLÓGICO que no aparece en "
+        "consultar_tratamientos. No la uses para especialidades ajenas (neurología, cardiología, "
+        "etc.) ni la repitas para el mismo tratamiento: si devuelve ya_avisado=true, no vuelvas "
+        "a llamarla. Devuelve la lista de tratamientos disponibles para mostrársela al paciente.",
+        {"motivo": {**TEXTO, "description": "Qué tratamiento odontológico pidió el paciente"}},
         ["motivo"],
     ),
 ]

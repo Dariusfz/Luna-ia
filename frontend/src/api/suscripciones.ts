@@ -15,6 +15,7 @@ export type Plan = {
   limite_sedes: number
   limite_usuarios: number
   limite_tokens_llm: number
+  limite_almacenamiento_gb: number
   caracteristicas: string[]
   modulos: string[]
   modulos_detalle: { codigo: string; nombre: string; descripcion: string }[]
@@ -85,6 +86,21 @@ export type PreviewCambio = {
   sin_cobro?: boolean
 }
 
+export type OpcionSede = { id: number; nombre: string }
+
+export type ConflictoLimites = {
+  codigo: string
+  detail: string
+  sedes?: {
+    limite: number
+    uso: number
+    opciones: OpcionSede[]
+    seleccionadas: number[]
+  }
+  usuarios?: { limite: number; uso: number }
+  almacenamiento?: { limite_gb: number; uso_bytes: number }
+}
+
 export type SaldoCredito = {
   moneda: string
   disponible: string
@@ -99,8 +115,16 @@ export type Acceso = {
   plan: { id: number; nombre: string } | null
   modulos: string[]
   modulos_detalle: { codigo: string; nombre: string; descripcion: string }[]
-  limites: { sedes: number; usuarios: number; tokens: number }
-  uso: { sedes: number; usuarios: number }
+  limites: { sedes: number; usuarios: number; tokens: number; almacenamiento_gb: number }
+  uso: { sedes: number; usuarios: number; almacenamiento_bytes: number }
+  almacenamiento: {
+    limite_gb: number
+    limite_bytes: number
+    usado_bytes: number
+    disponible_bytes: number
+    porcentaje: number
+    puede_subir: boolean
+  }
   puede_agregar_sede: boolean
   puede_agregar_usuario: boolean
 }
@@ -121,16 +145,24 @@ export const iniciarCheckout = (plan: number, ciclo: Ciclo) =>
 export const abrirPortalPago = () =>
   api<{ url: string }>('/suscripciones/portal/', { method: 'POST' })
 
-export const previsualizarCambioPlan = (plan: number, ciclo: Ciclo) =>
+export const previsualizarCambioPlan = (
+  plan: number,
+  ciclo: Ciclo,
+  sedesConservar?: number[],
+) =>
   api<PreviewCambio>('/suscripciones/cambio/preview/', {
     method: 'POST',
-    json: { plan, ciclo },
+    json: { plan, ciclo, sedes_conservar: sedesConservar },
   })
 
-export const cambiarPlan = (plan: number, ciclo: Ciclo) =>
+export const cambiarPlan = (
+  plan: number,
+  ciclo: Ciclo,
+  sedesConservar?: number[],
+) =>
   api<Suscripcion>('/suscripciones/cambio/', {
     method: 'POST',
-    json: { plan, ciclo },
+    json: { plan, ciclo, sedes_conservar: sedesConservar },
   })
 
 export const listarSaldosCredito = () =>

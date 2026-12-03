@@ -5,6 +5,7 @@ from .panel import (
     ConversacionPanelActualizarView,
     ConversacionPanelDetalleView,
     ConversacionesPanelView,
+    EstadoAgenteView,
     ResumenAgenteView,
 )
 from .recordatorios_views import (
@@ -60,6 +61,11 @@ urlpatterns = [
         "webhook/evolution/<str:secreto>/",
         WebhookEvolutionView.as_view(),
         name="agente-webhook-evolution",
+    ),
+    path(
+        "panel/estado/",
+        EstadoAgenteView.as_view(),
+        name="agente-panel-estado",
     ),
     path(
         "panel/resumen/",

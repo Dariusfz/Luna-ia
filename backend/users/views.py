@@ -412,6 +412,12 @@ class UsuarioViewSet(
         usuario = self.get_object()
         datos = UsuarioEditarSerializer(usuario, data=request.data, partial=True, context={"request": request})
         datos.is_valid(raise_exception=True)
+        if datos.validated_data.get("is_active") is True and not usuario.is_active:
+            organizacion = organizacion_de(request.user)
+            if organizacion is not None:
+                error = validar_limite_usuario(organizacion, request.user)
+                if error:
+                    raise ValidationError({"detail": error})
         datos.save()
         if usuario.is_active is False:
             # Una cuenta desactivada no debe conservar sesiones abiertas.

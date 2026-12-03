@@ -22,40 +22,42 @@ from django.core.management.base import BaseCommand, CommandError
 
 from suscripciones.models import Plan
 
-# Importes en la unidad mínima: "4900" = USD 49.00.
+# Importes en la unidad mínima: "5900" = USD 59.00 (ver suscripciones/migraciones/0010).
 # El anual es 10 meses (2 meses gratis), igual que en el plan comercial.
+# Los precios por país (GB/IE/AU) se escalaron con el mismo factor que USD:
+#   revisar antes de publicar el catálogo en producción.
 CATALOGO = {
     "basico": {
         "nombre": "Básico",
         "descripcion": "Plan Básico de LUNA-IA: agenda, pacientes, caja, WhatsApp y 1 sede.",
-        "mensual": "4900",
-        "anual": "49000",
+        "mensual": "5900",
+        "anual": "59000",
         "overrides": {
-            "GB": {"moneda": "GBP", "mensual": "3900", "anual": "39000"},
-            "IE": {"moneda": "EUR", "mensual": "4500", "anual": "45000"},
-            "AU": {"moneda": "AUD", "mensual": "7500", "anual": "75000"},
+            "GB": {"moneda": "GBP", "mensual": "4700", "anual": "47000"},
+            "IE": {"moneda": "EUR", "mensual": "5400", "anual": "54000"},
+            "AU": {"moneda": "AUD", "mensual": "9000", "anual": "90000"},
         },
     },
     "profesional": {
         "nombre": "Profesional",
         "descripcion": "Plan Profesional de LUNA-IA: todos los módulos, IA y hasta 2 sedes.",
-        "mensual": "9900",
-        "anual": "99000",
+        "mensual": "11900",
+        "anual": "119000",
         "overrides": {
-            "GB": {"moneda": "GBP", "mensual": "7900", "anual": "79000"},
-            "IE": {"moneda": "EUR", "mensual": "8900", "anual": "89000"},
-            "AU": {"moneda": "AUD", "mensual": "14900", "anual": "149000"},
+            "GB": {"moneda": "GBP", "mensual": "9500", "anual": "95000"},
+            "IE": {"moneda": "EUR", "mensual": "10700", "anual": "107000"},
+            "AU": {"moneda": "AUD", "mensual": "17900", "anual": "179000"},
         },
     },
     "clinica": {
         "nombre": "Clínica",
         "descripcion": "Plan Clínica de LUNA-IA: 3 sedes, reportes y soporte prioritario.",
-        "mensual": "14900",
-        "anual": "149000",
+        "mensual": "21900",
+        "anual": "219000",
         "overrides": {
-            "GB": {"moneda": "GBP", "mensual": "11900", "anual": "119000"},
-            "IE": {"moneda": "EUR", "mensual": "13500", "anual": "135000"},
-            "AU": {"moneda": "AUD", "mensual": "22500", "anual": "225000"},
+            "GB": {"moneda": "GBP", "mensual": "17500", "anual": "175000"},
+            "IE": {"moneda": "EUR", "mensual": "19800", "anual": "198000"},
+            "AU": {"moneda": "AUD", "mensual": "33000", "anual": "330000"},
         },
     },
 }

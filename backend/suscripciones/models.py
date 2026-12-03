@@ -38,6 +38,10 @@ class Plan(models.Model):
     limite_tokens_llm = models.PositiveBigIntegerField(
         default=0, help_text="Tokens de IA incluidos por mes. 0 = sin límite."
     )
+    limite_almacenamiento_gb = models.PositiveIntegerField(
+        default=0,
+        help_text="GB de documentos clínicos incluidos. 0 = sin límite.",
+    )
     caracteristicas = models.JSONField(
         default=list, blank=True, help_text="Lista de textos para mostrar en el frontend"
     )

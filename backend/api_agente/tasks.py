@@ -13,7 +13,7 @@ from . import (
     vigencia,
 )
 from .cifrado import cifrar, descifrar
-from .models import MensajeWhatsApp
+from .models import ConfiguracionAgente, MensajeWhatsApp
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +21,16 @@ logger = logging.getLogger(__name__)
 RESPUESTA_AUDIO_NO_DISPONIBLE = (
     "No pude escuchar tu nota de voz. ¿Me la puedes escribir por favor?"
 )
+
+
+def _agente_apagado(mensaje: MensajeWhatsApp) -> bool:
+    """El interruptor global se comprueba al ejecutar la tarea, no solo al encolar."""
+    if ConfiguracionAgente.esta_activo():
+        return False
+    logger.info(
+        "Agente WhatsApp apagado; mensaje %s no se procesa", mensaje.pk
+    )
+    return True
 
 
 def _responder(mensaje: MensajeWhatsApp, texto: str) -> None:
@@ -60,6 +70,8 @@ def _ultimo_mensaje_es_del_paciente(conversacion) -> bool:
 )
 def procesar_texto(self, mensaje_id: int) -> None:
     mensaje = MensajeWhatsApp.objects.select_related("conversacion").get(pk=mensaje_id)
+    if _agente_apagado(mensaje):
+        return
     if not vigencia.mensaje_vigente(mensaje):
         # Tarea que quedó en el broker mientras el sistema estaba apagado.
         logger.info("Mensaje %s demasiado antiguo; no se responde", mensaje.pk)
@@ -100,6 +112,8 @@ def procesar_audio(self, mensaje_id: int) -> None:
     """
     mensaje = MensajeWhatsApp.objects.select_related("conversacion").get(pk=mensaje_id)
     conversacion = mensaje.conversacion
+    if _agente_apagado(mensaje):
+        return
     if not vigencia.mensaje_vigente(mensaje):
         logger.info("Audio %s demasiado antiguo; no se responde", mensaje.pk)
         return
@@ -153,6 +167,8 @@ def procesar_admin(self, mensaje_id: int) -> None:
     """
     mensaje = MensajeWhatsApp.objects.select_related("conversacion").get(pk=mensaje_id)
     conversacion = mensaje.conversacion
+    if _agente_apagado(mensaje):
+        return
     if not vigencia.mensaje_vigente(mensaje):
         logger.info("Mensaje de admin %s demasiado antiguo; no se procesa", mensaje.pk)
         return
@@ -208,7 +224,11 @@ def procesar_recordatorio(self, mensaje_id: int) -> None:
         return
 
     # Carrera poco probable (otro proceso ya atendió el recordatorio). Si el
-    # hilo está activo, se deja que el agente responda normalmente.
-    if conversacion.agente_activo and _ultimo_mensaje_es_del_paciente(conversacion):
+    # hilo está activo y el agente encendido, se deja que responda normalmente.
+    if (
+        ConfiguracionAgente.esta_activo()
+        and conversacion.agente_activo
+        and _ultimo_mensaje_es_del_paciente(conversacion)
+    ):
         respuesta = agente.responder(conversacion)
         _responder(mensaje, respuesta)

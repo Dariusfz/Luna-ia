@@ -10,6 +10,7 @@ from agenda.models import Atencion
 from pacientes.models import HistoriaClinica, Paciente
 from sedes.models import Organizacion, Sede
 from servicios.models import TipoTrabajo
+from suscripciones.models import Plan, Suscripcion
 from users.models import Doctor, Usuario
 
 from .models import Documento
@@ -87,6 +88,56 @@ class DocumentosTests(TestCase):
         self.assertEqual(documento.paciente, self.paciente_a)
         self.assertTrue(documento.archivo.storage.exists(documento.archivo.name))
         self.assertTrue(respuesta.json()["es_imagen"])
+        self.assertGreater(documento.tamano_bytes, 0)
+
+    def test_rechaza_subida_si_supera_el_almacenamiento_del_plan(self):
+        plan = Plan.objects.create(
+            codigo="plan-storage",
+            nombre="Plan storage",
+            precio_mensual=1,
+            precio_anual=10,
+            limite_almacenamiento_gb=1,
+            modulos=["documentos", "pacientes", "agenda"],
+        )
+        suscripcion = Suscripcion.objects.get(
+            organizacion=self.sede_a.organizacion
+        )
+        suscripcion.plan = plan
+        suscripcion.save(update_fields=["plan"])
+
+        respuesta = self.subir(self.api_admin)
+        self.assertEqual(respuesta.status_code, 201)
+        Documento.objects.filter(pk=respuesta.json()["id"]).update(
+            tamano_bytes=1024**3
+        )
+
+        respuesta = self.subir(self.api_admin)
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn("GB", str(respuesta.json()))
+        self.assertEqual(Documento.objects.count(), 1)
+
+    def test_el_almacenamiento_del_plan_se_refleja_en_acceso(self):
+        plan = Plan.objects.create(
+            codigo="plan-storage-2",
+            nombre="Plan storage 2",
+            precio_mensual=1,
+            precio_anual=10,
+            limite_almacenamiento_gb=10,
+            modulos=["documentos", "pacientes", "agenda"],
+        )
+        suscripcion = Suscripcion.objects.get(
+            organizacion=self.sede_a.organizacion
+        )
+        suscripcion.plan = plan
+        suscripcion.estado = Suscripcion.Estado.ACTIVA
+        suscripcion.save(update_fields=["plan", "estado"])
+        self.subir(self.api_admin)
+
+        datos = self.api_admin.get("/api/suscripciones/acceso/").json()
+        self.assertEqual(datos["almacenamiento"]["limite_gb"], 10)
+        self.assertGreater(datos["almacenamiento"]["usado_bytes"], 0)
+        self.assertTrue(datos["almacenamiento"]["puede_subir"])
+        self.assertLess(datos["almacenamiento"]["porcentaje"], 1)
 
     def test_recepcion_solo_ve_los_documentos_de_su_sede(self):
         self.subir(self.api_admin, self.paciente_a, self.sede_a)

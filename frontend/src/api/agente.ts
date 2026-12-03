@@ -47,6 +47,7 @@ export interface DiaMensajes {
 }
 
 export interface ResumenAgente {
+  agente_habilitado: boolean
   conversaciones: {
     total: number
     activas: number
@@ -119,6 +120,19 @@ export const actualizarAgenteActivo = (id: number, agenteActivo: boolean) =>
 export const obtenerResumenAgente = () =>
   api<ResumenAgente>('/agente/panel/resumen/')
 
+export interface EstadoAgente {
+  activo: boolean
+  motivo: string
+  actualizado: string | null
+  actualizado_por: number | null
+  actualizado_por_nombre: string
+}
+
+export const obtenerEstadoAgente = () => api<EstadoAgente>('/agente/panel/estado/')
+
+export const actualizarEstadoAgente = (datos: { activo: boolean; motivo?: string }) =>
+  api<EstadoAgente>('/agente/panel/estado/', { method: 'PATCH', json: datos })
+
 export type OrigenConsumoIA = 'agente' | 'asistente' | 'admin' | 'otro'
 
 export interface ConsumoOrigenIA {
@@ -132,8 +146,11 @@ export interface ConsumoOrigenIA {
 export interface ConsumoIA {
   organizacion: string | null
   periodo_inicio: string
+  periodo_fin: string | null
   actualizado: string
   limite_tokens: number
+  limite_tokens_mensual: number
+  periodo_meses: number
   tokens_usados: number
   tokens_restantes: number
   porcentaje_usado: number
